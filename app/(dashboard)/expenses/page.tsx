@@ -11,6 +11,7 @@ import {
   DollarSign,
   TrendingDown,
   Edit2,
+  Eye,
   Trash2,
   X,
   Loader2,
@@ -75,6 +76,12 @@ export default function ExpensesPage() {
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedExpense, setSelectedExpense] = useState<Expense | null>(null);
+  const [viewExpense, setViewExpense] = useState<Expense | null>(null);
+  const cleanExpenseDetails = (raw?: string | null) =>
+    (raw || "")
+      .replace(/\s*\[POND:\d+\]/g, "")
+      .replace(/\s*\[BATCH:\d+\]/g, "")
+      .trim();
 
   const [formData, setFormData] = useState({
     expense_type_id: "",
@@ -488,7 +495,7 @@ export default function ExpensesPage() {
                 <th className="p-[10px]">সুবিধাভোগী / কর্মচারী</th>
                 <th className="p-[10px]">বিবরণ ও মন্তব্য</th>
                 <th className="text-right p-[10px]">খরচের পরিমাণ (৳)</th>
-                <th className="text-center w-24 p-[10px]">অ্যাকশন</th>
+                <th className="text-center w-28 p-[10px]">অ্যাকশন</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -541,13 +548,21 @@ export default function ExpensesPage() {
                       )}
                     </td>
                     <td className="text-slate-600 dark:text-slate-300 max-w-[240px] p-[10px]">
-                      {exp.expense_details || "No remarks"}
+                      <div className="line-clamp-2">{cleanExpenseDetails(exp.expense_details) || "No remarks"}</div>
                     </td>
                     <td className="text-right font-black text-rose-600 dark:text-rose-400 text-xs p-[10px]">
                       {formatBdCurrency(exp.expense_amount)}
                     </td>
                     <td className="text-center p-[10px]">
                       <div className="flex items-center justify-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setViewExpense(exp)}
+                          className="w-7 h-7 rounded-lg bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400 border border-sky-200 dark:border-sky-800 flex items-center justify-center transition-colors cursor-pointer"
+                          title="বিস্তারিত দেখুন (Quick View)"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleOpenEdit(exp)}
@@ -600,7 +615,7 @@ export default function ExpensesPage() {
                   {exp.type_name}
                 </span>
                 <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 mt-1">
-                  {exp.expense_details || "General Overhead"}
+                  {cleanExpenseDetails(exp.expense_details) || "General Overhead"}
                 </p>
               </div>
               <span className="text-xs font-black text-rose-600">
@@ -614,6 +629,14 @@ export default function ExpensesPage() {
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setViewExpense(exp)}
+                className="h-[30px] px-3 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-bold text-xs flex items-center gap-1"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>View</span>
+              </button>
               <button
                 type="button"
                 onClick={() => handleOpenEdit(exp)}
@@ -879,6 +902,140 @@ export default function ExpensesPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* 7B. QUICK VIEW EXPENSE DETAILS MODAL */}
+      {viewExpense && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4 animate-in fade-in duration-200">
+          <div className="w-full max-w-lg bg-white dark:bg-[#0f172a] rounded-[16px] shadow-2xl overflow-hidden border border-[#cbd5e1] dark:border-[#334155] max-h-[90vh] flex flex-col">
+            <div className="modal-header-brand bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] px-5 py-3.5 flex items-center justify-between text-white shrink-0">
+              <div className="flex items-center gap-2">
+                <Eye className="w-5 h-5 text-white" />
+                <div>
+                  <h3 className="text-sm font-bold tracking-wide m-0 text-white">
+                    খরচ ভাউচারের বিস্তারিত বিবরণ (Expense Quick View)
+                  </h3>
+                  <p className="text-[11px] text-emerald-100 font-mono m-0">
+                    #EXP-{viewExpense.id} &bull; {viewExpense.date}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewExpense(null)}
+                className="w-[28px] h-[28px] rounded-full bg-[#dc2626] hover:bg-red-700 text-white flex items-center justify-center cursor-pointer transition-colors shadow-xs"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0 text-xs">
+              {/* Amount Banner */}
+              <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 flex items-center justify-between">
+                <div>
+                  <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300 block">
+                    মোট খরচের পরিমাণ
+                  </span>
+                  <span className="inline-flex mt-1 px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-rose-200 dark:border-slate-700 font-bold text-[11px]">
+                    {viewExpense.type_name}
+                  </span>
+                </div>
+                <span className="text-xl font-black text-rose-600 dark:text-rose-400">
+                  {formatBdCurrency(viewExpense.expense_amount)}
+                </span>
+              </div>
+
+              {/* Meta Grid */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] text-slate-500 block font-semibold">তারিখ</span>
+                  <span className="font-bold text-slate-800 dark:text-slate-100">{viewExpense.date}</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] text-slate-500 block font-semibold">এন্ট্রি প্রদানকারী</span>
+                  <span className="font-bold text-slate-800 dark:text-slate-100">{viewExpense.creator || "Admin"}</span>
+                </div>
+                {viewExpense.staff_name && (
+                  <div className="col-span-2 p-2.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
+                    <span className="text-[10px] text-emerald-700 dark:text-emerald-400 block font-semibold">
+                      সুবিধাভোগী / কর্মচারী
+                    </span>
+                    <span className="font-bold text-slate-800 dark:text-slate-100">
+                      {viewExpense.staff_name}{" "}
+                      {viewExpense.staff_role ? `(${viewExpense.staff_role})` : ""}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Structured Details Breakdown */}
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                <div className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 border-b border-slate-200 dark:border-slate-700 pb-1.5">
+                  <FileText className="w-3.5 h-3.5 text-[#166534]" />
+                  <span>বিবরণ ও মন্তব্য</span>
+                </div>
+                {(() => {
+                  const cleaned = cleanExpenseDetails(viewExpense.expense_details);
+                  if (!cleaned) {
+                    return <p className="text-slate-400 m-0">কোনো অতিরিক্ত বিবরণ নেই</p>;
+                  }
+                  const parts = cleaned.split("|").map((s) => s.trim()).filter(Boolean);
+                  if (parts.length > 1) {
+                    return (
+                      <div className="space-y-1.5">
+                        {parts.map((part, i) => {
+                          const colonIdx = part.indexOf(":");
+                          if (colonIdx > 0 && colonIdx < 24) {
+                            const label = part.slice(0, colonIdx).trim();
+                            const val = part.slice(colonIdx + 1).trim();
+                            return (
+                              <div key={i} className="flex items-start justify-between gap-3 py-1 border-b border-slate-200/60 dark:border-slate-700/50 last:border-0">
+                                <span className="text-slate-500 dark:text-slate-400 font-semibold shrink-0">{label}:</span>
+                                <span className="font-bold text-slate-800 dark:text-slate-100 text-right break-words">{val}</span>
+                              </div>
+                            );
+                          }
+                          return (
+                            <p key={i} className="text-slate-700 dark:text-slate-200 font-medium m-0">
+                              {part}
+                            </p>
+                          );
+                        })}
+                      </div>
+                    );
+                  }
+                  return (
+                    <p className="text-slate-700 dark:text-slate-200 font-medium leading-relaxed whitespace-pre-wrap m-0">
+                      {cleaned}
+                    </p>
+                  );
+                })()}
+              </div>
+            </div>
+
+            <div className="shrink-0 bg-slate-50 dark:bg-[#1e293b] px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = viewExpense;
+                  setViewExpense(null);
+                  handleOpenEdit(target);
+                }}
+                className="h-[38px] px-4 rounded-xl bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] hover:from-[#0f3d21] hover:to-[#14532d] text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Edit2 className="w-3.5 h-3.5" />
+                <span>সম্পাদনা করুন</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewExpense(null)}
+                className="h-[38px] px-5 rounded-xl bg-[#dc2626] hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                বন্ধ করুন
+              </button>
+            </div>
           </div>
         </div>
       )}

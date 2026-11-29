@@ -67,28 +67,94 @@ export async function PUT(
       return NextResponse.json({ status: "fail", message: "ফ্লক পাওয়া যায়নি" }, { status: 404 });
     }
 
+    const nextInitial =
+      initial_chicks_count !== undefined
+        ? Math.max(0, Number(initial_chicks_count))
+        : existing.initial_chicks_count;
+
     let nextCurrentBirds = existing.current_birds_count;
     if (current_birds !== undefined) {
       nextCurrentBirds = Math.max(0, Number(current_birds));
     } else if (initial_chicks_count !== undefined) {
-      const delta = Number(initial_chicks_count) - existing.initial_chicks_count;
-      nextCurrentBirds = Math.max(0, existing.current_birds_count + delta);
+      // Sum exact recorded mortality for this flock
+      const mortLogs = await prisma.audit_logs.findMany({
+        where: {
+          entity_type: "POULTRY_MORTALITY",
+          entity_id: String(flockId),
+        },
+        select: { new_values: true },
+      });
+      const recordedMortality = mortLogs.reduce((sum, log) => {
+        try {
+          const parsed =
+            typeof log.new_values === "string"
+              ? JSON.parse(log.new_values)
+              : (log.new_values as any);
+          return sum + Number(parsed?.mortality_count || 0);
+        } catch {
+          return sum;
+        }
+      }, 0);
+
+      // Sum any birds sold from linked commercial product
+      const linkedProdForSales = await prisma.products.findFirst({
+        where: { surface_finish: `FLOCK:${flockId}`, status: { not: "deleted" } },
+        select: { id: true },
+      });
+      let soldBirds = 0;
+      if (linkedProdForSales) {
+        const soldDetails = await prisma.order_details.findMany({
+          where: { product_id: linkedProdForSales.id },
+          select: { quantity: true },
+        });
+        soldBirds = soldDetails.reduce(
+          (sum, d) => sum + Math.round(parseFloat(String(d.quantity || "0"))),
+          0
+        );
+      }
+
+      nextCurrentBirds = Math.max(0, nextInitial - recordedMortality - soldBirds);
     }
 
-    const updated = await prisma.poultry_flocks.update({
-      where: { id: flockId },
-      data: {
-        shed_name: shed_name ?? existing.shed_name,
-        breed: breed ?? existing.breed,
-        current_birds_count: nextCurrentBirds,
-        initial_chicks_count:
-          initial_chicks_count !== undefined
-            ? Math.max(0, Number(initial_chicks_count))
-            : existing.initial_chicks_count,
-        housing_date: housing_date ? new Date(housing_date) : existing.housing_date,
-        status: status ?? existing.status,
-        note: note !== undefined ? note : existing.note,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const flockRec = await tx.poultry_flocks.update({
+        where: { id: flockId },
+        data: {
+          shed_name: shed_name ?? existing.shed_name,
+          breed: breed ?? existing.breed,
+          current_birds_count: nextCurrentBirds,
+          initial_chicks_count:
+            initial_chicks_count !== undefined
+              ? Math.max(0, Number(initial_chicks_count))
+              : existing.initial_chicks_count,
+          housing_date: housing_date ? new Date(housing_date) : existing.housing_date,
+          status: status ?? existing.status,
+          note: note !== undefined ? note : existing.note,
+        },
+      });
+
+      // Sync any linked commercial product so Chicken Stock, Register & Sales Portal stay 100% consistent
+      const flockTag = `FLOCK:${flockId}`;
+      const linkedProd = await tx.products.findFirst({
+        where: {
+          surface_finish: flockTag,
+          status: { not: "deleted" },
+        },
+      });
+      if (linkedProd) {
+        await tx.products.update({
+          where: { id: linkedProd.id },
+          data: {
+            quantity: String(nextCurrentBirds),
+            ...(body.weight_display ? { door_side: String(body.weight_display).trim() } : {}),
+            ...(body.sell_price !== undefined && Number(body.sell_price) > 0
+              ? { sell_price: String(Number(body.sell_price)) }
+              : {}),
+          },
+        });
+      }
+
+      return flockRec;
     });
 
     return NextResponse.json({

@@ -547,6 +547,7 @@ export async function reverseEggCollection(collectionId: bigint | number, userId
           date: new Date(),
           note: `Reversal of Collection ${collection.collection_no}: deducted ${pieces} pcs [${g.grade_name}]`,
           userId,
+          allowNegativeStock: true,
         },
         tx
       );

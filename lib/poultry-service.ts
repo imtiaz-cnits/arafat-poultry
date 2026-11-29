@@ -6,6 +6,11 @@ import { logAudit } from "@/lib/audit-service";
 import { recordPartyTransaction } from "@/lib/party-ledger-service";
 import { recordFinancialTransaction, getAccountByPaymentMethod } from "@/lib/financial-service";
 import { recordStockMovement } from "@/lib/stock-service";
+import {
+  getStageAgeConfig,
+  DEFAULT_STAGE_AGE_CONFIG,
+  StageAgeConfig,
+} from "@/lib/age-stage-config";
 
 export interface CreateFlockParams {
   shedName: string;
@@ -557,15 +562,19 @@ export function parseFlockNoteMetadata(note?: string | null) {
 export function computeThreeStagePoultryMetrics(
   totalDays: number,
   currentBirds: number,
-  initWeightNum?: number
+  initWeightNum?: number,
+  stageConfig?: StageAgeConfig
 ) {
   const safeDays = Math.max(0, totalDays);
   const birds = Math.max(0, currentBirds);
+  const s1Max = stageConfig?.stage1MaxDays ?? DEFAULT_STAGE_AGE_CONFIG.stage1MaxDays;
+  const s2Max = stageConfig?.stage2MaxDays ?? DEFAULT_STAGE_AGE_CONFIG.stage2MaxDays;
+  const stage2Span = Math.max(1, s2Max - s1Max);
 
-  // Stage 1: 0 - 44 days -> বাচ্চা মুরগি
-  if (safeDays < 45) {
+  // Stage 1: 0 - s1Max days -> বাচ্চা মুরগি
+  if (safeDays <= s1Max) {
     const baseG = initWeightNum && initWeightNum > 0 && initWeightNum < 500 ? initWeightNum : 45;
-    const estGrams = Math.round(baseG + safeDays * ((420 - baseG) / 45));
+    const estGrams = Math.round(baseG + safeDays * ((420 - baseG) / Math.max(1, s1Max + 1)));
     return {
       age_stage: 1 as const,
       age_stage_label: "১ম ধাপ (বাচ্চা)",
@@ -577,9 +586,9 @@ export function computeThreeStagePoultryMetrics(
     };
   }
 
-  // Stage 2: 45 - 119 days -> মাঝারি মুরগি
-  if (safeDays < 120) {
-    const estGrams = Math.round(500 + ((safeDays - 45) / 75) * 850);
+  // Stage 2: (s1Max + 1) - s2Max days -> মাঝারি মুরগি
+  if (safeDays <= s2Max) {
+    const estGrams = Math.round(500 + ((safeDays - (s1Max + 1)) / stage2Span) * 850);
     return {
       age_stage: 2 as const,
       age_stage_label: "২য় ধাপ (মাঝারি)",
@@ -592,8 +601,8 @@ export function computeThreeStagePoultryMetrics(
     };
   }
 
-  // Stage 3: >= 120 days -> বড় মুরগি (মাঝারি becomes 0!)
-  const estKg = Math.min(2.1, 1.45 + ((safeDays - 120) / 150) * 0.55);
+  // Stage 3: >= s2Max + 1 days -> বড় মুরগি (মাঝারি becomes 0!)
+  const estKg = Math.min(2.1, 1.45 + ((safeDays - (s2Max + 1)) / 150) * 0.55);
   return {
     age_stage: 3 as const,
     age_stage_label: "৩য় ধাপ (বড় মুরগি)",
@@ -609,7 +618,7 @@ export function computeThreeStagePoultryMetrics(
  * 6. List All Poultry Flocks with Real-Time Dynamic 3-Stage Age, Weight, Exact Mortality & Linked Product
  */
 export async function listPoultryFlocksWithMetrics() {
-  const [flocks, mortalityLogs, chickenProducts] = await Promise.all([
+  const [flocks, mortalityLogs, chickenProducts, poultrySaleMovements, poultryStageConfig] = await Promise.all([
     prisma.poultry_flocks.findMany({
       orderBy: { id: "desc" },
       include: {
@@ -637,6 +646,25 @@ export async function listPoultryFlocksWithMetrics() {
       include: { units: true },
       orderBy: { id: "desc" },
     }),
+    prisma.stock_movements.findMany({
+      where: {
+        movement_type: "SALE_OUTWARD",
+        OR: [
+          { note: { contains: "[FLOCK:" } },
+          { products: { surface_finish: { startsWith: "FLOCK:" } } },
+        ],
+      },
+      include: {
+        products: {
+          select: {
+            product_name: true,
+            surface_finish: true,
+            grade: true,
+          },
+        },
+      },
+    }),
+    getStageAgeConfig("POULTRY"),
   ]);
 
   // Sum recorded mortality per flock ID
@@ -658,6 +686,40 @@ export async function listPoultryFlocksWithMetrics() {
     } catch {}
   }
 
+  // Sum sold birds per flock ID split by stage (MEDIUM vs LARGE)
+  const soldByFlock = new Map<string, { medium: number; large: number; total: number }>();
+  for (const m of poultrySaleMovements) {
+    const noteStr = m.note || "";
+    const sf = m.products?.surface_finish || "";
+    const flockMatch = noteStr.match(/\[FLOCK:(\d+)\]/) || sf.match(/^FLOCK:(\d+)/);
+    if (!flockMatch) continue;
+    const fid = flockMatch[1];
+
+    const pcsMatch = noteStr.match(/\[SOLD_PCS:(\d+)\]/);
+    let pcs = pcsMatch ? parseInt(pcsMatch[1], 10) : Math.round(Number(m.quantity || 0));
+    if (!pcsMatch && /\(([\d.]+)\s*(kg|কেজি)/i.test(noteStr)) {
+      pcs = Math.max(1, Math.round(Number(m.quantity || 0) / 1.5));
+    }
+    if (!pcs || pcs <= 0) continue;
+
+    const stageMatch = noteStr.match(/\[STAGE:(MEDIUM|LARGE)\]/);
+    let stage: "MEDIUM" | "LARGE" = "LARGE";
+    if (stageMatch) {
+      stage = stageMatch[1] as "MEDIUM" | "LARGE";
+    } else if (
+      m.products?.grade === "MEDIUM" ||
+      (m.products?.product_name || "").includes("মাঝারি")
+    ) {
+      stage = "MEDIUM";
+    }
+
+    const cur = soldByFlock.get(fid) || { medium: 0, large: 0, total: 0 };
+    if (stage === "MEDIUM") cur.medium += pcs;
+    else cur.large += pcs;
+    cur.total += pcs;
+    soldByFlock.set(fid, cur);
+  }
+
   return flocks.map((flock) => {
     const age = calculateAgeInMonthsAndDays(flock.housing_date, new Date());
     const noteMeta = parseFlockNoteMetadata(flock.note);
@@ -675,8 +737,11 @@ export async function listPoultryFlocksWithMetrics() {
     const stageMetrics = computeThreeStagePoultryMetrics(
       age.totalDays,
       flock.current_birds_count,
-      noteMeta.initWeightNum
+      noteMeta.initWeightNum,
+      poultryStageConfig
     );
+
+    const soldStats = soldByFlock.get(String(flock.id)) || { medium: 0, large: 0, total: 0 };
 
     // Match linked commercial product (only for non-chick flocks or explicit FLOCK:<id> link)
     const flockTag = `FLOCK:${flock.id}`;
@@ -706,6 +771,9 @@ export async function listPoultryFlocksWithMetrics() {
       chick_birds: stageMetrics.chick_birds,
       medium_birds: stageMetrics.medium_birds,
       adult_birds: stageMetrics.adult_birds,
+      sold_medium_birds: soldStats.medium,
+      sold_large_birds: soldStats.large,
+      sold_total_birds: soldStats.total,
       age_stage: stageMetrics.age_stage,
       age_stage_label: stageMetrics.age_stage_label,
       avg_weight_g: stageMetrics.avg_weight_g,

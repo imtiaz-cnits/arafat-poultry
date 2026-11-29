@@ -176,9 +176,9 @@ export function NotificationDropdown() {
 
       {/* Notification Modal / Dropdown Panel */}
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-[340px] sm:w-[390px] rounded-2xl bg-white dark:bg-slate-900 border-[1.5px] border-[#cbd5e1] dark:border-[#334155] shadow-2xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-150 flex flex-col">
+        <div className="fixed inset-x-3 top-[66px] mx-auto w-auto max-w-[440px] max-h-[52dvh] sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mx-0 sm:mt-2 sm:w-[390px] sm:max-w-none sm:max-h-none rounded-2xl bg-white dark:bg-slate-900 border-[1.5px] border-[#cbd5e1] dark:border-[#334155] shadow-2xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-150 flex flex-col">
           {/* Header */}
-          <div className="px-4 py-3 bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white flex items-center justify-between shadow-xs">
+          <div className="px-4 py-3 bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white flex items-center justify-between shadow-xs shrink-0">
             <div className="flex items-center gap-2">
               <div className="w-7 h-7 rounded-lg bg-white/15 flex items-center justify-center">
                 <Bell className="w-3.5 h-3.5 text-white" />
@@ -208,7 +208,7 @@ export function NotificationDropdown() {
           </div>
 
           {/* Filter Tabs */}
-          <div className="px-3 pt-2.5 pb-2 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto text-[11px]">
+          <div className="px-3 pt-2.5 pb-2 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto text-[11px] shrink-0 [&>button]:whitespace-nowrap [&>button]:shrink-0">
             <button
               onClick={() => setActiveTab("all")}
               className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
@@ -262,7 +262,7 @@ export function NotificationDropdown() {
           </div>
 
           {/* List of Notification Items */}
-          <div className="max-h-[340px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+          <div className="flex-1 min-h-0 overflow-y-auto sm:max-h-[340px] divide-y divide-slate-100 dark:divide-slate-800/80">
             {isLoading && data.items.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
                 <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-emerald-600" />
@@ -316,7 +316,7 @@ export function NotificationDropdown() {
           </div>
 
           {/* Quick Footer Links */}
-          <div className="p-2.5 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-1.5 text-center text-[11px] font-bold">
+          <div className="p-2.5 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-1.5 text-center text-[11px] font-bold shrink-0">
             <Link
               href="/inventory"
               onClick={() => setIsOpen(false)}

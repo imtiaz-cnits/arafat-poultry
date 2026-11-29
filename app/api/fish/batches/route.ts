@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
 import { requireAuth } from "@/lib/auth";
-import { createFishBatch } from "@/lib/fish-service";
+import {
+  createFishBatch,
+  parseFishBatchNoteMetadata,
+  computeThreeStageFishMetrics,
+} from "@/lib/fish-service";
+import { calculateAgeInMonthsAndDays } from "@/lib/unit-service";
 import { recordActivity } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
@@ -142,7 +148,20 @@ export async function PUT(req: NextRequest) {
     if (authResult.errorResponse) return authResult.errorResponse;
 
     const body = await req.json();
-    const { id, current_fish_count, fingerling_count, status, note } = body;
+    const {
+      id,
+      pond_id,
+      species_id,
+      current_fish_count,
+      fingerling_count,
+      fingerling_unit_cost,
+      stocking_date,
+      avg_weight_g,
+      init_weight_g,
+      harvested_kg,
+      status,
+      note,
+    } = body;
     if (!id) {
       return NextResponse.json({ status: "fail", message: "ব্যাচ আইডি আবশ্যক" }, { status: 400 });
     }
@@ -155,19 +174,103 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ status: "fail", message: "ব্যাচ পাওয়া যায়নি" }, { status: 404 });
     }
 
-    const updated = await prisma.fish_batches.update({
-      where: { id: batchId },
-      data: {
-        current_fish_count: current_fish_count !== undefined ? Number(current_fish_count) : existing.current_fish_count,
-        fingerling_count: fingerling_count !== undefined ? Number(fingerling_count) : existing.fingerling_count,
-        status: status ?? existing.status,
-        note: note !== undefined ? note : existing.note,
-      },
+    const nextStockingDate = stocking_date ? new Date(stocking_date) : existing.stocking_date;
+    const nextFingerlings =
+      fingerling_count !== undefined ? Math.max(0, Number(fingerling_count)) : existing.fingerling_count;
+    let nextCurrentFish = existing.current_fish_count;
+    if (current_fish_count !== undefined) {
+      nextCurrentFish = Math.max(0, Number(current_fish_count));
+    } else if (fingerling_count !== undefined) {
+      nextCurrentFish = Math.max(
+        0,
+        nextFingerlings - existing.total_mortality_count - existing.total_harvested_count
+      );
+    }
+
+    const existingMeta = parseFishBatchNoteMetadata(existing.note);
+    const baseCleanNote = note !== undefined ? String(note).trim() : existingMeta.cleanNote;
+    const finalInitW =
+      init_weight_g !== undefined
+        ? String(init_weight_g).replace(/g$/i, "").trim()
+        : existingMeta.initWeightStr;
+    const finalManualW =
+      avg_weight_g !== undefined
+        ? String(avg_weight_g).replace(/g$/i, "").trim()
+        : existingMeta.manualWeightStr;
+
+    const composedNote = [
+      baseCleanNote,
+      finalInitW ? `ওজন: ${finalInitW}g` : "",
+      finalManualW ? `সমন্বিত_ওজন: ${finalManualW}g` : "",
+    ]
+      .filter(Boolean)
+      .join(" | ");
+
+    const age = calculateAgeInMonthsAndDays(nextStockingDate, new Date());
+    const parsedMeta = parseFishBatchNoteMetadata(composedNote);
+    const stageMetrics = computeThreeStageFishMetrics(
+      age.totalDays,
+      nextCurrentFish,
+      parsedMeta.initWeightNum,
+      parsedMeta.manualWeightNum
+    );
+
+    const nextUnitCost =
+      fingerling_unit_cost !== undefined
+        ? Math.max(0, Number(fingerling_unit_cost))
+        : Number(existing.fingerling_unit_cost);
+    const nextTotalFingerlingCost = nextFingerlings * nextUnitCost;
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const batchRec = await tx.fish_batches.update({
+        where: { id: batchId },
+        data: {
+          pond_id: pond_id ? BigInt(pond_id) : existing.pond_id,
+          species_id: species_id ? BigInt(species_id) : existing.species_id,
+          stocking_date: nextStockingDate,
+          current_fish_count: nextCurrentFish,
+          fingerling_count: nextFingerlings,
+          fingerling_unit_cost: new Prisma.Decimal(nextUnitCost.toFixed(2)),
+          fingerling_total_cost: new Prisma.Decimal(nextTotalFingerlingCost.toFixed(2)),
+          latest_avg_weight_g: new Prisma.Decimal(stageMetrics.avg_weight_g.toFixed(2)),
+          estimated_biomass_kg: new Prisma.Decimal(stageMetrics.dynamic_biomass_kg.toFixed(3)),
+          ...(harvested_kg !== undefined
+            ? { total_harvested_kg: new Prisma.Decimal(Math.max(0, Number(harvested_kg)).toFixed(3)) }
+            : {}),
+          status: status ?? existing.status,
+          note: composedNote || null,
+        },
+        include: { fish_ponds: true, fish_species: true },
+      });
+
+      // Sync any linked commercial fish product so Sales Portal & Inventory stay 100% consistent
+      const fishTag = `FISH_BATCH:${batchId}`;
+      const linkedProd = await tx.products.findFirst({
+        where: {
+          status: { not: "deleted" },
+          OR: [
+            { surface_finish: fishTag },
+            ...(existing.product_id ? [{ id: existing.product_id }] : []),
+          ],
+        },
+      });
+      if (linkedProd) {
+        await tx.products.update({
+          where: { id: linkedProd.id },
+          data: {
+            quantity: String(stageMetrics.dynamic_biomass_kg),
+            door_side: stageMetrics.avg_weight_display,
+            product_name: `${batchRec.fish_species.species_name} (${batchRec.fish_ponds.pond_name})`,
+          },
+        });
+      }
+
+      return batchRec;
     });
 
     return NextResponse.json({
       status: "success",
-      message: "মাছের ব্যাচ সফলভাবে আপডেট করা হয়েছে",
+      message: "মাছের ব্যাচ ও স্টক সফলভাবে সমন্বয় করা হয়েছে",
       data: {
         id: Number(updated.id),
       },

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useMemo } from "react";
+import { useRouter } from "next/navigation";
 import {
   Egg,
   Plus,
@@ -16,6 +17,8 @@ import {
   CheckCircle2,
   Trash2,
   Pencil,
+  SlidersHorizontal,
+  ShoppingCart,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomDatePicker, CustomSelect, useToast, Pagination, PageSkeleton, DeleteConfirmModal } from "@/components/ui";
@@ -55,6 +58,7 @@ interface EggStockData {
 }
 
 export default function StockEggsPage() {
+  const router = useRouter();
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<EggStockData | null>(null);
@@ -602,20 +606,20 @@ export default function StockEggsPage() {
                 <th className="text-center p-[10px]">ফাটা ও নষ্ট ডিম</th>
                 <th className="text-center p-[10px]">গৃহীত ভালো ডিম</th>
                 <th className="text-right p-[10px]">গড় উৎপাদন খরচ</th>
-                <th className="text-center w-28 p-[10px]">অ্যাকশন</th>
+                <th className="text-center w-44 p-[10px]">অ্যাকশন</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="text-center text-slate-400 p-[10px]">
+                  <td colSpan={10} className="text-center text-slate-400 p-[10px] py-10">
                     <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-emerald-600" />
                     <span>ডিম সংগ্রহের ডাটা লোড হচ্ছে...</span>
                   </td>
                 </tr>
               ) : filteredCollections.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="text-center text-slate-400 font-bold p-[10px]">
+                  <td colSpan={10} className="text-center text-slate-400 font-bold p-[10px] py-10">
                     কোনো ডিম সংগ্রহের তথ্য পাওয়া যায়নি। "নতুন ডিম সংগ্রহ" বাটনে ক্লিক করুন।
                   </td>
                 </tr>
@@ -662,22 +666,24 @@ export default function StockEggsPage() {
                         {col.cost_per_accepted_egg > 0 ? `৳${col.cost_per_accepted_egg.toFixed(2)}` : "—"}
                       </td>
                       <td className="text-center p-[10px]">
-                        <div className="flex items-center justify-center gap-1.5">
+                        <div className="flex items-center justify-center gap-1.5 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => handleOpenEditCollection(col)}
-                            className="w-7 h-7 rounded-lg bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 flex items-center justify-center transition-colors cursor-pointer"
-                            title="সম্পাদন করুন (Edit)"
+                            className="h-[28px] px-2.5 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold text-[11px] flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
+                            title="ডিমের স্টক সমন্বয় করুন"
                           >
-                            <Pencil className="w-3.5 h-3.5" />
+                            <SlidersHorizontal className="w-3 h-3" />
+                            <span>সমন্বয়</span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => setCollectionToDelete(col)}
-                            className="w-7 h-7 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 border border-rose-200 dark:border-rose-800 flex items-center justify-center transition-colors cursor-pointer"
-                            title="মুছে ফেলুন (Delete)"
+                            onClick={() => router.push("/sales-portal?tab=EGGS")}
+                            className="h-[28px] px-2.5 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white font-bold text-[11px] flex items-center gap-1 transition-all cursor-pointer shadow-xs"
+                            title="বিক্রয় পোর্টালে বিক্রি করুন"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <ShoppingCart className="w-3 h-3" />
+                            <span>বিক্রি করুন</span>
                           </button>
                         </div>
                       </td>
@@ -766,25 +772,24 @@ export default function StockEggsPage() {
                         {col.collection_no}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold">
-                        {col.flock_name}
-                      </span>
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => handleOpenEditCollection(col)}
-                        className="w-7 h-7 rounded-lg bg-sky-50 text-sky-700 border border-sky-200 flex items-center justify-center cursor-pointer"
-                        title="সম্পাদন করুন"
+                        className="h-7 px-2 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold text-[10px] flex items-center gap-1 cursor-pointer"
+                        title="সমন্বয় করুন"
                       >
-                        <Pencil className="w-3.5 h-3.5" />
+                        <SlidersHorizontal className="w-3 h-3" />
+                        <span>সমন্বয়</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => setCollectionToDelete(col)}
-                        className="w-7 h-7 rounded-lg bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center cursor-pointer"
-                        title="মুছে ফেলুন"
+                        onClick={() => router.push("/sales-portal?tab=EGGS")}
+                        className="h-7 px-2 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white font-bold text-[10px] flex items-center gap-1 cursor-pointer"
+                        title="বিক্রি করুন"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <ShoppingCart className="w-3 h-3" />
+                        <span>বিক্রি করুন</span>
                       </button>
                     </div>
                   </div>

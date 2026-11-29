@@ -64,7 +64,9 @@ interface Invoice {
     sqft_per_box?: number | null;
     pcs_per_box?: number | null;
     grade?: string | null;
+    surface_finish?: string | null;
     category?: string | null;
+    category_id?: number | null;
     quantity: number;
     selling_price: number;
     unit: string;
@@ -85,6 +87,7 @@ export default function InvoicesPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -236,8 +239,78 @@ export default function InvoicesPage() {
     });
   };
 
+  // Category matcher for Poultry / Fish / Eggs invoice filter
+  const matchesInvoiceCategory = (inv: Invoice, filter: string): boolean => {
+    if (filter === "all") return true;
+    return (inv.details || []).some((d) => {
+      const sf = (d.surface_finish || "").toUpperCase();
+      const cat = (d.category || "").toLowerCase();
+      const name = (d.product_name || "").toLowerCase();
+      const isFeed =
+        cat.includes("feed") ||
+        cat.includes("ফিড") ||
+        name.includes("feed") ||
+        name.includes("ফিড") ||
+        name.includes("বস্তা") ||
+        name.includes("খাবার");
+      if (isFeed) return false;
+
+      if (filter === "EGGS") {
+        return (
+          sf === "EGG_BROKEN" ||
+          cat.includes("egg") ||
+          cat.includes("ডিম") ||
+          name.includes("ডিম") ||
+          name.includes("egg")
+        );
+      }
+      if (filter === "FISH") {
+        return (
+          sf.startsWith("FISH_BATCH:") ||
+          cat.includes("fish") ||
+          cat.includes("মাছ") ||
+          cat.includes("aqua") ||
+          name.includes("মাছ") ||
+          name.includes("fish") ||
+          name.includes("রুই") ||
+          name.includes("কাতলা") ||
+          name.includes("পাঙ্গাস") ||
+          name.includes("পাঙ্গাশ") ||
+          name.includes("তেলাপিয়া") ||
+          name.includes("তেলাপিয়া") ||
+          name.includes("মৃগেল") ||
+          name.includes("পোনা") ||
+          name.includes("কার্প")
+        );
+      }
+      if (filter === "POULTRY") {
+        if (name.includes("ডিম") || name.includes("egg") || cat.includes("ডিম") || cat.includes("egg")) {
+          return false;
+        }
+        return (
+          sf.startsWith("FLOCK:") ||
+          cat.includes("poultry") ||
+          cat.includes("chicken") ||
+          cat.includes("মুরগি") ||
+          name.includes("মুরগি") ||
+          name.includes("chicken") ||
+          name.includes("broiler") ||
+          name.includes("ব্রয়লার") ||
+          name.includes("লেয়ার") ||
+          name.includes("layer") ||
+          name.includes("সোনালী") ||
+          name.includes("sonali") ||
+          name.includes("ফাউমি") ||
+          name.includes("বাচ্চা")
+        );
+      }
+      return true;
+    });
+  };
+
   // Filtered invoices
   const filteredInvoices = invoices.filter((inv) => {
+    if (!matchesInvoiceCategory(inv, categoryFilter)) return false;
     if (statusFilter === "paid" && inv.payment_status !== "Paid") return false;
     if (statusFilter === "due" && inv.due_amount <= 0) return false;
     if (statusFilter === "partial" && inv.payment_status !== "Partial Paid") return false;
@@ -313,28 +386,49 @@ export default function InvoicesPage() {
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
         </div>
 
-        {/* Status Filter Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto">
-          {[
-            { label: "All Invoices", value: "all" },
-            { label: "Paid", value: "paid" },
-            { label: "Partial Paid", value: "partial" },
-            { label: "Due", value: "due" },
-          ].map((tab) => (
-            <button
-              key={tab.value}
-              onClick={() => {
-                setStatusFilter(tab.value);
+        {/* Category Filter Dropdown + Status Filter Tabs */}
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <div className="w-[175px] shrink-0">
+            <CustomSelect
+              value={categoryFilter}
+              onChange={(val) => {
+                setCategoryFilter(String(val));
                 setCurrentPage(1);
               }}
-              className={`h-[32px] px-3.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${statusFilter === tab.value
-                ? "bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white shadow-xs"
-                : "bg-slate-100 dark:bg-[#1e293b] text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
-                }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+              options={[
+                { value: "all", label: "সব ইনভয়েস (All)" },
+                { value: "POULTRY", label: "মুরগির ইনভয়েস" },
+                { value: "FISH", label: "মাছের ইনভয়েস" },
+                { value: "EGGS", label: "ডিমের ইনভয়েস" },
+              ]}
+              placeholder="ইনভয়েস ফিল্টার..."
+              searchThreshold={99}
+              triggerClassName="h-[34px] min-h-[34px] px-3 rounded-lg text-xs font-bold"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto">
+            {[
+              { label: "All Invoices", value: "all" },
+              { label: "Paid", value: "paid" },
+              { label: "Partial Paid", value: "partial" },
+              { label: "Due", value: "due" },
+            ].map((tab) => (
+              <button
+                key={tab.value}
+                onClick={() => {
+                  setStatusFilter(tab.value);
+                  setCurrentPage(1);
+                }}
+                className={`h-[32px] px-3.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${statusFilter === tab.value
+                  ? "bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white shadow-xs"
+                  : "bg-slate-100 dark:bg-[#1e293b] text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
+                  }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

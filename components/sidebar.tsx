@@ -70,10 +70,10 @@ export const NAV_ITEMS: NavItem[] = [
     label: "স্টক",
     icon: Package,
     children: [
+      { label: "মুরগির স্টক", href: "/stock/chicken", icon: Package },
       { label: "ডিমের স্টক", href: "/stock/eggs", icon: Egg },
       { label: "মাছের স্টক", href: "/stock/fish", icon: Fish },
       { label: "ফিডের স্টক", href: "/feed", icon: Boxes },
-      { label: "মুরগির স্টক", href: "/stock/chicken", icon: Package },
     ],
   },
   {

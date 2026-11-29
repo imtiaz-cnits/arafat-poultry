@@ -147,6 +147,8 @@ export async function GET(req: NextRequest) {
           pcs_per_box: d.products?.pcs_per_box ? parseInt(d.products.pcs_per_box) : null,
           grade: d.products?.grade || null,
           surface_finish: d.products?.surface_finish || null,
+          category: d.products?.categories?.category_name || null,
+          category_id: d.products?.categories?.id ? Number(d.products.categories.id) : null,
           quantity: parseFloat(d.quantity || "0"),
           price: parseFloat(d.price || "0"),
           selling_price: parseFloat(d.selling_price || "0"),

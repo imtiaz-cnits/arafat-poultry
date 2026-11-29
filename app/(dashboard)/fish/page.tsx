@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useMemo } from "react";
+import { createPortal } from "react-dom";
 import {
   Fish,
   Plus,
@@ -22,18 +23,35 @@ import {
   Trash2,
   Pencil,
   Printer,
+  MoreVertical,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomDatePicker, CustomSelect, useToast, Pagination , PageSkeleton } from "@/components/ui";
+import { StageAgeDropdown } from "@/components/stage-age-dropdown";
+
+interface PondExpenseItem {
+  id: string;
+  date: string;
+  category: string;
+  batch_no: string;
+  amount: number;
+  payment_method: string;
+  details: string;
+  creator: string;
+}
 
 interface Pond {
   id: number;
   pond_code: string;
   pond_name: string;
+  location?: string;
   area_decimal: number;
   water_depth_feet: number;
   status: string;
+  note?: string;
   active_batches_count: number;
+  total_other_expenses?: number;
+  expenses_list?: PondExpenseItem[];
 }
 
 interface FishSpecies {
@@ -45,18 +63,38 @@ interface FishSpecies {
 interface FishBatch {
   id: number;
   batch_no: string;
+  pond_id?: number;
   pond_name: string;
+  species_id?: number;
   species_name: string;
   stocking_date: string;
   fingerling_count: number;
+  fingerling_unit_cost?: number;
   current_fish_count: number;
+  pona_fish?: number;
+  medium_fish?: number;
+  large_fish?: number;
+  sold_medium_fish?: number;
+  sold_large_fish?: number;
+  sold_total_fish?: number;
+  sold_total_kg?: number;
+  age_stage?: 1 | 2 | 3;
+  age_stage_label?: string;
+  age_display?: string;
+  age_total_days?: number;
   mortality_count: number;
+  mortality_rate_percent?: number;
   latest_avg_weight_g: number;
+  avg_weight_display?: string;
   estimated_biomass_kg: number;
+  harvested_count?: number;
   harvested_kg: number;
   status: string;
   total_cost: number;
   note?: string | null;
+  clean_note?: string;
+  init_weight_input?: string;
+  manual_weight_input?: string;
 }
 
 interface FishHarvest {
@@ -72,6 +110,8 @@ interface FishHarvest {
   cost_per_kg: number;
   cost_allocated: number;
   date: string;
+  note?: string | null;
+  is_legacy_sale?: boolean;
 }
 
 interface SaleableProduct {
@@ -120,19 +160,16 @@ export default function FishFarmingPage() {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<FishDashboardData | null>(null);
-  const [activeTab, setActiveTab] = useState<"batches" | "harvests" | "ponds" | "products">("batches");
+  const [activeTab, setActiveTab] = useState<"batches" | "harvests" | "ponds">("batches");
   const [searchTerm, setSearchTerm] = useState("");
   const [batchPage, setBatchPage] = useState(1);
   const [batchPageSize, setBatchPageSize] = useState(20);
   const [harvestPage, setHarvestPage] = useState(1);
   const [harvestPageSize, setHarvestPageSize] = useState(20);
-  const [productPage, setProductPage] = useState(1);
-  const [productPageSize, setProductPageSize] = useState(20);
 
   useEffect(() => {
     setBatchPage(1);
     setHarvestPage(1);
-    setProductPage(1);
   }, [searchTerm]);
 
   // Modals state
@@ -145,6 +182,49 @@ export default function FishFarmingPage() {
   const [submitting, setSubmitting] = useState(false);
 
   // Quick Action & Detail Modals State
+  const [openMenuBatch, setOpenMenuBatch] = useState<{
+    batch: FishBatch;
+    top: number;
+    left: number;
+    openUp: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!openMenuBatch) return;
+    const closeMenu = () => setOpenMenuBatch(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuBatch(null);
+    };
+    window.addEventListener("click", closeMenu);
+    window.addEventListener("scroll", closeMenu, true);
+    window.addEventListener("resize", closeMenu);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("click", closeMenu);
+      window.removeEventListener("scroll", closeMenu, true);
+      window.removeEventListener("resize", closeMenu);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuBatch]);
+
+  const handleToggleActionMenu = (e: React.MouseEvent<HTMLButtonElement>, batch: FishBatch) => {
+    e.stopPropagation();
+    if (openMenuBatch?.batch.id === batch.id) {
+      setOpenMenuBatch(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const menuHeight = 132;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUp = spaceBelow < menuHeight + 16;
+    setOpenMenuBatch({
+      batch,
+      top: openUp ? rect.top - 4 : rect.bottom + 4,
+      left: Math.max(12, rect.right - 156),
+      openUp,
+    });
+  };
+
   const [viewBatch, setViewBatch] = useState<FishBatch | null>(null);
   const [viewHarvest, setViewHarvest] = useState<FishHarvest | null>(null);
   const [deleteHarvest, setDeleteHarvest] = useState<FishHarvest | null>(null);
@@ -153,8 +233,13 @@ export default function FishFarmingPage() {
   const [deletingBatch, setDeletingBatch] = useState(false);
   const [editingBatch, setEditingBatch] = useState<FishBatch | null>(null);
   const [editBatchFormData, setEditBatchFormData] = useState({
+    pond_id: "",
+    species_id: "",
     current_fish_count: "",
     fingerling_count: "",
+    init_weight_g: "",
+    avg_weight_g: "",
+    stocking_date: "",
     status: "ACTIVE",
     note: "",
   });
@@ -163,10 +248,15 @@ export default function FishFarmingPage() {
   const handleOpenEditBatch = (b: FishBatch) => {
     setEditingBatch(b);
     setEditBatchFormData({
-      current_fish_count: String(b.current_fish_count || 0),
-      fingerling_count: String(b.fingerling_count || 0),
+      pond_id: b.pond_id ? String(b.pond_id) : "",
+      species_id: b.species_id ? String(b.species_id) : "",
+      current_fish_count: String(b.current_fish_count ?? 0),
+      fingerling_count: String(b.fingerling_count ?? 0),
+      init_weight_g: b.init_weight_input || "",
+      avg_weight_g: b.manual_weight_input || "",
+      stocking_date: b.stocking_date || new Date().toISOString().split("T")[0],
       status: b.status || "ACTIVE",
-      note: b.note || "",
+      note: b.clean_note !== undefined ? b.clean_note : (b.note || ""),
     });
   };
 
@@ -180,10 +270,15 @@ export default function FishFarmingPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: editingBatch.id,
+          pond_id: editBatchFormData.pond_id ? Number(editBatchFormData.pond_id) : undefined,
+          species_id: editBatchFormData.species_id ? Number(editBatchFormData.species_id) : undefined,
           current_fish_count: Number(editBatchFormData.current_fish_count),
           fingerling_count: Number(editBatchFormData.fingerling_count),
+          init_weight_g: editBatchFormData.init_weight_g.trim(),
+          avg_weight_g: editBatchFormData.avg_weight_g.trim(),
+          stocking_date: editBatchFormData.stocking_date,
           status: editBatchFormData.status,
-          note: editBatchFormData.note.trim() || undefined,
+          note: editBatchFormData.note.trim(),
         }),
       });
       const json = await res.json();
@@ -227,6 +322,7 @@ export default function FishFarmingPage() {
   const [batchProductId, setBatchProductId] = useState<number | "">("");
   const [fingerlingCount, setFingerlingCount] = useState<string>("5000");
   const [fingerlingUnitCost, setFingerlingUnitCost] = useState<string>("2.50");
+  const [fingerlingInitWeightG, setFingerlingInitWeightG] = useState<string>("20");
   const [stockingDate, setStockingDate] = useState<string>(new Date().toISOString().split("T")[0]);
   const [batchNote, setBatchNote] = useState("");
 
@@ -260,13 +356,40 @@ export default function FishFarmingPage() {
   const [expenseDate, setExpenseDate] = useState<string>(new Date().toISOString().split("T")[0]);
   const [expenseNote, setExpenseNote] = useState("");
 
-  // Pond Form State
+  // Pond Form State (Create & Edit) & Quick View
+  const [editingPond, setEditingPond] = useState<Pond | null>(null);
+  const [viewPond, setViewPond] = useState<Pond | null>(null);
   const [pondCode, setPondCode] = useState<string>("");
   const [pondName, setPondName] = useState<string>("");
   const [pondLocation, setPondLocation] = useState<string>("");
   const [pondAreaDecimal, setPondAreaDecimal] = useState<string>("40");
   const [pondDepthFeet, setPondDepthFeet] = useState<string>("6");
+  const [pondStatus, setPondStatus] = useState<string>("ACTIVE");
   const [pondNote, setPondNote] = useState("");
+
+  const handleOpenCreatePond = () => {
+    setEditingPond(null);
+    setPondCode("");
+    setPondName("");
+    setPondLocation("");
+    setPondAreaDecimal("40");
+    setPondDepthFeet("6");
+    setPondStatus("ACTIVE");
+    setPondNote("");
+    setIsPondModalOpen(true);
+  };
+
+  const handleOpenEditPond = (p: Pond) => {
+    setEditingPond(p);
+    setPondCode(p.pond_code || "");
+    setPondName(p.pond_name || "");
+    setPondLocation(p.location || "");
+    setPondAreaDecimal(String(p.area_decimal ?? 0));
+    setPondDepthFeet(String(p.water_depth_feet ?? 5));
+    setPondStatus(p.status || "ACTIVE");
+    setPondNote(p.note || "");
+    setIsPondModalOpen(true);
+  };
 
   const fetchData = async () => {
     try {
@@ -291,6 +414,9 @@ export default function FishFarmingPage() {
 
   const handleQuickHarvest = (b: FishBatch) => {
     setHarvestBatchId(b.id);
+    if (!harvestProductId && data?.saleable_fish_products?.length) {
+      setHarvestProductId(data.saleable_fish_products[0].id);
+    }
     setIsHarvestModalOpen(true);
   };
 
@@ -373,12 +499,6 @@ export default function FishFarmingPage() {
     return filteredHarvests.slice(start, start + harvestPageSize);
   }, [filteredHarvests, harvestPage, harvestPageSize]);
 
-  const displayedProducts = useMemo(() => {
-    const prods = data?.saleable_fish_products || [];
-    const start = (productPage - 1) * productPageSize;
-    return prods.slice(start, start + productPageSize);
-  }, [data?.saleable_fish_products, productPage, productPageSize]);
-
   // Handlers for Form Submissions
   const handleCreateBatch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -386,6 +506,15 @@ export default function FishFarmingPage() {
       toast.error("পুকুর, প্রজাতি এবং সঠিক পোনার সংখ্যা দিন");
       return;
     }
+    const composedBatchNote = [
+      batchNote.trim(),
+      fingerlingInitWeightG.trim()
+        ? `ওজন: ${fingerlingInitWeightG.replace(/g$/i, "").trim()}g`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" | ");
+
     try {
       setSubmitting(true);
       const res = await fetch("/api/fish/batches", {
@@ -398,7 +527,7 @@ export default function FishFarmingPage() {
           fingerling_count: Number(fingerlingCount),
           fingerling_unit_cost: Number(fingerlingUnitCost),
           stocking_date: stockingDate,
-          note: batchNote,
+          note: composedBatchNote,
         }),
       });
       const json = await res.json();
@@ -562,10 +691,12 @@ export default function FishFarmingPage() {
     }
     try {
       setSubmitting(true);
+      const isEdit = !!editingPond;
       const res = await fetch("/api/fish/ponds", {
-        method: "POST",
+        method: isEdit ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(isEdit ? { id: editingPond!.id, status: pondStatus } : {}),
           pond_code: pondCode,
           pond_name: pondName,
           location: pondLocation,
@@ -576,11 +707,14 @@ export default function FishFarmingPage() {
       });
       const json = await res.json();
       if (json.status === "success") {
-        toast.success(json.message || "পুকুর সফলভাবে তৈরি হয়েছে");
+        toast.success(
+          json.message || (isEdit ? "পুকুরের তথ্য সফলভাবে হালনাগাদ হয়েছে" : "পুকুর সফলভাবে তৈরি হয়েছে")
+        );
         setIsPondModalOpen(false);
+        setEditingPond(null);
         fetchData();
       } else {
-        toast.error(json.message || "পুকুর তৈরিতে সমস্যা হয়েছে");
+        toast.error(json.message || (isEdit ? "পুকুর আপডেটে সমস্যা হয়েছে" : "পুকুর তৈরিতে সমস্যা হয়েছে"));
       }
     } catch (err: any) {
       toast.error(err.message || "সার্ভার এরর");
@@ -613,35 +747,14 @@ export default function FishFarmingPage() {
           </div>
         </div>
 
-        {/* Action Buttons */}
+        {/* Action Buttons (Harvest, Sampling, Mortality moved strictly to table row actions) */}
         <div className="flex items-center gap-2 flex-wrap justify-center sm:justify-end">
           <button
             onClick={() => setIsBatchModalOpen(true)}
-            className="h-[38px] px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-95"
+            className="h-[38px] px-3.5 rounded-xl bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] hover:from-[#0f3d21] hover:to-[#14532d] text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-95"
           >
             <Plus className="w-3.5 h-3.5" />
             পোনা মজুদকরণ
-          </button>
-          <button
-            onClick={() => setIsHarvestModalOpen(true)}
-            className="h-[38px] px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-95"
-          >
-            <PackageCheck className="w-3.5 h-3.5" />
-            মাছ আহরণ
-          </button>
-          <button
-            onClick={() => setIsSamplingModalOpen(true)}
-            className="h-[38px] px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-95"
-          >
-            <Scale className="w-3.5 h-3.5" />
-            নমুনা ওজন
-          </button>
-          <button
-            onClick={() => setIsMortalityModalOpen(true)}
-            className="h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-95"
-          >
-            <ShieldAlert className="w-3.5 h-3.5" />
-            মৃত মাছ
           </button>
           <button
             onClick={() => setIsExpenseModalOpen(true)}
@@ -651,7 +764,7 @@ export default function FishFarmingPage() {
             অন্যান্য খরচ
           </button>
           <button
-            onClick={() => setIsPondModalOpen(true)}
+            onClick={handleOpenCreatePond}
             className="h-[38px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
           >
             <Droplets className="w-3.5 h-3.5 text-sky-500" />
@@ -782,26 +895,24 @@ export default function FishFarmingPage() {
           >
             পুকুরসমূহ ({data?.ponds.length || 0})
           </button>
-          <button
-            onClick={() => setActiveTab("products")}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${activeTab === "products"
-                ? "bg-emerald-700 text-white shadow-sm"
-                : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 bg-slate-50 dark:bg-slate-800/40"
-              }`}
-          >
-            বিক্রয়যোগ্য মাছ স্টক ({data?.saleable_fish_products.length || 0})
-          </button>
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            placeholder="খুঁজুন (ব্যাচ, পুকুর, প্রজাতি)..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+          <StageAgeDropdown
+            domain="FISH"
+            onUpdated={fetchData}
+            triggerClassName="h-[34px]"
           />
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              placeholder="খুঁজুন (ব্যাচ, পুকুর, প্রজাতি)..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full h-[34px] pl-9 pr-3 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+            />
+          </div>
         </div>
       </div>
 
@@ -812,146 +923,205 @@ export default function FishFarmingPage() {
           <p className="text-xs text-slate-500 mt-2">ডাটা লোড হচ্ছে...</p>
         </div>
       ) : activeTab === "batches" ? (
-        /* Batches Table */
+        /* Batches Table (Unified 3-Stage Layout matching মুরগির হিসাব) */
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
           {/* Desktop View: Full Table */}
           <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="table-header-brand bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white font-bold whitespace-nowrap">
-                  <th className="p-[10px]">ব্যাচ নং ও তারিখ</th>
-                  <th className="p-[10px]">পুকুর ও মাছের জাত</th>
+                  <th className="p-[10px] text-center w-12">ক্র: নং</th>
+                  <th className="p-[10px]">পুকুর ও ব্যাচ কোড</th>
+                  <th className="p-[10px] text-center">পোনা এন্ট্রি</th>
+                  <th className="p-[10px] text-center">পোনা মাছ</th>
+                  <th className="p-[10px] text-center">মাঝারি মাছ</th>
+                  <th className="p-[10px] text-center">বড় মাছ</th>
+                  <th className="p-[10px] text-center">বর্তমান মাছ</th>
                   <th className="p-[10px] text-center">বয়স</th>
-                  <th className="p-[10px] text-center">মাছের সাইজ</th>
-                  <th className="p-[10px] text-right">মজুদ পোনা</th>
-                  <th className="p-[10px] text-right">বর্তমান জীবন্ত মাছ</th>
-                  <th className="p-[10px] text-right">গড় ওজন</th>
-                  <th className="p-[10px] text-right">সম্ভাব্য বায়োমাস</th>
-                  <th className="p-[10px] text-right">মোট আহরণ</th>
-                  <th className="p-[10px] text-right">মোট উৎপাদন ব্যয়</th>
+                  <th className="p-[10px] text-center">সম্ভাব্য বায়োমাস</th>
+                  <th className="p-[10px] text-center">মোট আহরণ</th>
+                  <th className="p-[10px] text-center">মারা গেছে</th>
                   <th className="p-[10px] text-center">স্ট্যাটাস</th>
-                  <th className="p-[10px] text-center w-36">অ্যাকশন</th>
+                  <th className="p-[10px] text-center w-14">অ্যাকশন</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredBatches.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="p-8 text-center text-slate-400">
-                      কোন ব্যাচ তথ্য পাওয়া যায়নি
+                    <td colSpan={13} className="p-8 text-center text-slate-400 font-bold">
+                      কোনো পুকুর বা মাছের ব্যাচ তথ্য পাওয়া যায়নি
                     </td>
                   </tr>
                 ) : (
-                  displayedBatches.map((b) => (
-                    <tr
-                      key={b.id}
-                      className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
-                    >
-                      <td className="p-[10px] font-medium text-slate-800 dark:text-slate-200">
-                        <div className="font-semibold text-emerald-800 dark:text-emerald-400">
-                          {b.batch_no}
-                        </div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">{b.stocking_date}</div>
-                      </td>
-                      <td className="p-[10px]">
-                        <div className="font-medium text-slate-800 dark:text-slate-100">{cleanPondName(b.pond_name)}</div>
-                        <div className="text-[11px] text-sky-600 dark:text-sky-400">{b.species_name}</div>
-                      </td>
-                      <td className="p-[10px] text-center font-bold text-slate-700 dark:text-slate-300">
-                        {Math.max(1, Math.floor((new Date().getTime() - new Date(b.stocking_date).getTime()) / 86400000))} দিন
-                      </td>
-                      <td className="p-[10px] text-center">
-                        <span className={`whitespace-nowrap inline-flex items-center shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          b.latest_avg_weight_g > 800
-                            ? "bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300"
-                            : b.latest_avg_weight_g >= 200
-                            ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300"
-                            : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                        }`}>
-                          {b.latest_avg_weight_g > 800 ? "বড় মাছ" : b.latest_avg_weight_g >= 200 ? "মাঝারি মাছ" : "পোনা মাছ"}
-                        </span>
-                      </td>
-                      <td className="p-[10px] text-right text-slate-600 dark:text-slate-300">
-                        {b.fingerling_count.toLocaleString()}
-                      </td>
-                      <td className="p-[10px] text-right font-bold text-emerald-700 dark:text-emerald-400">
-                        {b.current_fish_count.toLocaleString()}
-                        {b.mortality_count > 0 && (
-                          <span className="text-[10px] text-rose-500 font-normal ml-1">
-                            (-{b.mortality_count})
+                  displayedBatches.map((b, idx) => {
+                    const actualIdx = (batchPage - 1) * batchPageSize + idx;
+                    const totalDays =
+                      b.age_total_days ??
+                      Math.max(0, Math.floor((new Date().getTime() - new Date(b.stocking_date).getTime()) / 86400000));
+                    const stage = b.age_stage || (totalDays >= 120 ? 3 : totalDays >= 45 ? 2 : 1);
+                    const liveFish = Number(b.current_fish_count || 0);
+                    const ponaFish = b.pona_fish ?? (stage === 1 ? liveFish : 0);
+                    const mediumFish = b.medium_fish ?? (stage === 2 ? liveFish : 0);
+                    const largeFish = b.large_fish ?? (stage === 3 ? liveFish : 0);
+                    const soldMedium = Number(b.sold_medium_fish ?? 0);
+                    const soldLarge = Number(b.sold_large_fish ?? 0);
+                    const soldTotal = Number(b.sold_total_fish ?? soldMedium + soldLarge);
+                    const stageLabel =
+                      b.age_stage_label ||
+                      (stage === 3 ? "৩য় ধাপ (বড় মাছ)" : stage === 2 ? "২য় ধাপ (মাঝারি)" : "১ম ধাপ (পোনা)");
+                    const weightDisplay =
+                      b.avg_weight_display ||
+                      (b.latest_avg_weight_g >= 1000
+                        ? `${(b.latest_avg_weight_g / 1000).toFixed(2)} কেজি`
+                        : `${Math.round(b.latest_avg_weight_g || 20)} গ্রাম`);
+                    const rawInitW = (b.init_weight_input || "").trim();
+                    const initialWeightDisplay = (() => {
+                      if (!rawInitW) return "20 গ্রাম";
+                      if (/^\d+(\.\d+)?$/.test(rawInitW)) {
+                        const n = parseFloat(rawInitW);
+                        return n >= 1000 ? `${(n / 1000).toFixed(2)} কেজি` : `${n} গ্রাম`;
+                      }
+                      return rawInitW;
+                    })();
+                    const mortPercent =
+                      b.mortality_rate_percent ??
+                      (b.fingerling_count > 0 ? (b.mortality_count / b.fingerling_count) * 100 : 0);
+
+                    return (
+                      <tr
+                        key={b.id}
+                        className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                      >
+                        <td className="p-[10px] text-center font-bold text-slate-400">
+                          {actualIdx + 1}
+                        </td>
+                        <td className="p-[10px]">
+                          <div className="font-bold text-slate-900 dark:text-slate-100 text-xs break-words">
+                            {cleanPondName(b.pond_name)}
+                          </div>
+                          <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono font-medium">
+                              {b.batch_no}
+                            </span>
+                            <span className="text-[10px] text-slate-300 dark:text-slate-700">•</span>
+                            <span className="whitespace-nowrap inline-flex items-center shrink-0 gap-1 px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60 text-[10.5px] font-bold shadow-2xs">
+                              📅 মজুদ: {b.stocking_date}
+                            </span>
+                          </div>
+                          <div className="mt-1">
+                            <span className="whitespace-nowrap inline-flex items-center shrink-0 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10.5px] font-bold">
+                              জাত: {b.species_name}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <div className="font-semibold text-slate-700 dark:text-slate-200">
+                            {b.fingerling_count.toLocaleString("en-US")} পিস
+                          </div>
+                          <div className="text-[10px] text-slate-400 font-semibold mt-0.5">
+                            গড় ওজন: {initialWeightDisplay}
+                          </div>
+                        </td>
+                        <td className="p-[10px] text-center font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                          {ponaFish > 0 ? `${ponaFish.toLocaleString("en-US")} টি` : "0"}
+                        </td>
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <div className="font-bold text-sky-700 dark:text-sky-400">
+                            {mediumFish > 0 ? `${mediumFish.toLocaleString("en-US")} টি` : "0"}
+                          </div>
+                          {mediumFish > 0 && (
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold mt-0.5">
+                              গড় ওজন: {weightDisplay}
+                            </div>
+                          )}
+                          {(soldMedium > 0 || mediumFish > 0) && (
+                            <div className={`text-[10px] font-bold mt-0.5 ${soldMedium > 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-400"}`}>
+                              বিক্রি: {soldMedium.toLocaleString("en-US")} টি
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <div className="font-bold text-orange-600 dark:text-orange-400">
+                            {largeFish > 0 ? `${largeFish.toLocaleString("en-US")} টি` : "0"}
+                          </div>
+                          {largeFish > 0 && (
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold mt-0.5">
+                              গড় ওজন: {weightDisplay}
+                            </div>
+                          )}
+                          {(soldLarge > 0 || largeFish > 0) && (
+                            <div className={`text-[10px] font-bold mt-0.5 ${soldLarge > 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-400"}`}>
+                              বিক্রি: {soldLarge.toLocaleString("en-US")} টি
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <div className="font-black text-emerald-700 dark:text-emerald-400 text-sm">
+                            {liveFish.toLocaleString("en-US")}
+                          </div>
+                          <div className={`text-[10px] font-bold mt-0.5 ${soldTotal > 0 ? "text-sky-600 dark:text-sky-400" : "text-slate-400"}`}>
+                            মোট বিক্রি: {soldTotal.toLocaleString("en-US")} টি
+                          </div>
+                        </td>
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <span className="font-bold text-slate-800 dark:text-slate-200">
+                            {b.age_display || `${totalDays} দিন`}
                           </span>
-                        )}
-                      </td>
-                      <td className="p-[10px] text-right text-slate-700 dark:text-slate-200 font-medium">
-                        {b.latest_avg_weight_g > 0 ? `${b.latest_avg_weight_g} g` : "নমুনা নেই"}
-                      </td>
-                      <td className="p-[10px] text-right font-bold text-amber-700 dark:text-amber-400">
-                        {b.estimated_biomass_kg.toLocaleString()} kg
-                      </td>
-                      <td className="p-[10px] text-right text-sky-700 dark:text-sky-400 font-semibold">
-                        {b.harvested_kg.toLocaleString()} kg
-                      </td>
-                      <td className="p-[10px] text-right font-semibold text-slate-800 dark:text-slate-200">
-                        {formatBdCurrency(b.total_cost)}
-                      </td>
-                      <td className="p-[10px] text-center">
-                        <span
-                          className={`whitespace-nowrap inline-flex items-center shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${b.status === "ACTIVE"
-                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                              : b.status === "PARTIALLY_HARVESTED"
-                                ? "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300"
-                                : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                          <div className="text-[10px] text-slate-400 font-semibold">
+                            {stageLabel}
+                          </div>
+                        </td>
+                        <td className="p-[10px] text-center font-bold text-amber-700 dark:text-amber-400 whitespace-nowrap">
+                          {b.estimated_biomass_kg.toLocaleString("en-US")} কেজি
+                        </td>
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <div className="text-sky-700 dark:text-sky-400 font-bold">
+                            {b.harvested_kg.toLocaleString("en-US")} কেজি
+                          </div>
+                          {Number(b.harvested_count || 0) > 0 && (
+                            <div className="text-[10px] text-slate-400 font-semibold mt-0.5">
+                              {Number(b.harvested_count).toLocaleString("en-US")} টি মাছ
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <span className="font-bold text-rose-600 dark:text-rose-400">
+                            {(b.mortality_count || 0).toLocaleString("en-US")} টি
+                          </span>
+                          <div className="text-[10px] text-slate-400">
+                            {mortPercent.toFixed(1)}%
+                          </div>
+                        </td>
+                        <td className="p-[10px] text-center">
+                          <span
+                            className={`whitespace-nowrap inline-flex items-center shrink-0 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase border ${
+                              b.status === "ACTIVE"
+                                ? "bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800"
+                                : b.status === "PARTIALLY_HARVESTED"
+                                ? "bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300 border-sky-300 dark:border-sky-800"
+                                : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700"
                             }`}
-                        >
-                          {b.status}
-                        </span>
-                      </td>
-                      <td className="p-[10px] text-center">
-                        <div className="flex items-center justify-center gap-1">
+                          >
+                            {b.status || "ACTIVE"}
+                          </span>
+                        </td>
+                        <td className="p-[10px] text-center">
                           <button
                             type="button"
-                            onClick={() => handleQuickHarvest(b)}
-                            className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 font-semibold text-[10px] flex items-center gap-1 transition-all cursor-pointer shadow-xs"
-                            title="মাছ আহরণ করুন"
+                            onClick={(e) => handleToggleActionMenu(e, b)}
+                            className={`w-7 h-7 rounded-lg border flex items-center justify-center mx-auto transition-all cursor-pointer ${
+                              openMenuBatch?.batch.id === b.id
+                                ? "bg-[#166534] text-white border-[#166534] shadow-xs"
+                                : "bg-slate-50 hover:bg-emerald-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 hover:text-[#166534] dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                            }`}
+                            title="অ্যাকশন মেনু"
                           >
-                            <Scale className="w-3 h-3" />
-                            <span>আহরণ</span>
+                            <MoreVertical className="w-4 h-4" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditBatch(b)}
-                            className="w-6 h-6 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 flex items-center justify-center hover:bg-amber-100 transition-colors cursor-pointer"
-                            title="ব্যাচ সম্পাদনা"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteBatch(b)}
-                            className="w-6 h-6 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 flex items-center justify-center hover:bg-rose-100 transition-colors cursor-pointer"
-                            title="ব্যাচ মুছে ফেলুন"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setViewBatch(b)}
-                            className="w-6 h-6 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 border border-sky-200 dark:border-sky-800 flex items-center justify-center hover:bg-sky-100 transition-colors cursor-pointer"
-                            title="ব্যাচ বিবরণ ও খতিয়ান"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleQuickSampling(b)}
-                            className="w-6 h-6 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 flex items-center justify-center hover:bg-amber-100 transition-colors cursor-pointer"
-                            title="নমুনা ওজন এন্ট্রি"
-                          >
-                            <Activity className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -965,107 +1135,63 @@ export default function FishFarmingPage() {
               </div>
             ) : (
               displayedBatches.map((b) => {
-                const days = Math.max(
-                  1,
-                  Math.floor((new Date().getTime() - new Date(b.stocking_date).getTime()) / 86400000)
-                );
+                const days =
+                  b.age_total_days ??
+                  Math.max(0, Math.floor((new Date().getTime() - new Date(b.stocking_date).getTime()) / 86400000));
                 return (
                   <div
                     key={b.id}
                     className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-2 shadow-2xs"
                   >
-                    {/* Header: Batch No & Date + Pond & Action Icons (Icon only!) */}
                     <div className="flex items-start justify-between gap-2 border-b border-slate-200/60 dark:border-slate-700/60 pb-2">
                       <div className="min-w-0 flex-1">
-                        <div className="font-bold text-emerald-800 dark:text-emerald-400 text-xs">
-                          {b.batch_no}
-                        </div>
-                        <div className="font-medium text-slate-800 dark:text-slate-100 text-[11px] truncate mt-0.5">
-                          {cleanPondName(b.pond_name)} • <span className="text-sky-600 dark:text-sky-400">{b.species_name}</span>
+                        <div className="font-bold text-slate-900 dark:text-slate-100 text-xs">
+                          {cleanPondName(b.pond_name)}
                         </div>
                         <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                          মজুত: {b.stocking_date} ({days} দিন)
+                          {b.batch_no} • মজুদ: {b.stocking_date} ({b.age_display || `${days} দিন`})
+                        </div>
+                        <div className="mt-1">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">
+                            জাত: {b.species_name}
+                          </span>
                         </div>
                       </div>
 
-                      {/* Action buttons: Icon Only! */}
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          onClick={() => handleQuickHarvest(b)}
-                          className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center hover:bg-emerald-100 transition-all cursor-pointer shadow-xs"
-                          title="মাছ আহরণ করুন"
+                          onClick={(e) => handleToggleActionMenu(e, b)}
+                          className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-all cursor-pointer ${
+                            openMenuBatch?.batch.id === b.id
+                              ? "bg-[#166534] text-white border-[#166534]"
+                              : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                          }`}
+                          title="অ্যাকশন মেনু"
                         >
-                          <Scale className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditBatch(b)}
-                          className="w-7 h-7 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 flex items-center justify-center hover:bg-amber-100 transition-colors cursor-pointer"
-                          title="সম্পাদনা করুন"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteBatch(b)}
-                          className="w-7 h-7 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 flex items-center justify-center hover:bg-rose-100 transition-colors cursor-pointer"
-                          title="মুছে ফেলুন"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setViewBatch(b)}
-                          className="w-7 h-7 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 border border-sky-200 dark:border-sky-800 flex items-center justify-center hover:bg-sky-100 transition-colors cursor-pointer"
-                          title="ব্যাচ বিবরণ ও খতিয়ান"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleQuickSampling(b)}
-                          className="w-7 h-7 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 flex items-center justify-center hover:bg-amber-100 transition-colors cursor-pointer"
-                          title="নমুনা ওজন এন্ট্রি"
-                        >
-                          <Activity className="w-3.5 h-3.5" />
+                          <MoreVertical className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
 
-                    {/* Stats Grid: Compact, with ample space for numbers so they never wrap */}
                     <div className="grid grid-cols-2 gap-2 text-xs">
                       <div className="p-2 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/70">
-                        <span className="text-[10px] text-emerald-700 dark:text-emerald-400 block font-bold">বর্তমান জীবন্ত মাছ</span>
+                        <span className="text-[10px] text-emerald-700 dark:text-emerald-400 block font-bold">বর্তমান মাছ ({b.age_stage_label})</span>
                         <span className="font-black text-emerald-700 dark:text-emerald-400 text-sm whitespace-nowrap">
                           {b.current_fish_count.toLocaleString()} টি
                         </span>
                         <span className="text-[10px] text-slate-400 block mt-0.5">
-                          পোনা: {b.fingerling_count.toLocaleString()}
+                          পোনা এন্ট্রি: {b.fingerling_count.toLocaleString()} • ওজন: {b.avg_weight_display}
                         </span>
                       </div>
 
                       <div className="p-2 rounded-lg bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/70">
-                        <span className="text-[10px] text-amber-700 dark:text-amber-400 block font-bold">সম্ভাব্য মোট ওজন (বায়োমাস)</span>
+                        <span className="text-[10px] text-amber-700 dark:text-amber-400 block font-bold">সম্ভাব্য বায়োমাস ও আহরণ</span>
                         <span className="font-black text-amber-700 dark:text-amber-400 text-sm whitespace-nowrap">
                           {b.estimated_biomass_kg.toLocaleString()} কেজি
                         </span>
-                        <span className="text-[10px] text-slate-400 block mt-0.5">
-                          গড় ওজন: {b.latest_avg_weight_g > 0 ? `${b.latest_avg_weight_g} গ্রাম` : "নমুনা নেই"}
-                        </span>
-                      </div>
-
-                      <div className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70">
-                        <span className="text-[10px] text-slate-400 block">মোট আহরণ</span>
-                        <span className="font-bold text-sky-700 dark:text-sky-400 text-xs whitespace-nowrap">
-                          {b.harvested_kg.toLocaleString()} কেজি
-                        </span>
-                      </div>
-
-                      <div className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70">
-                        <span className="text-[10px] text-slate-400 block">মোট ব্যয়</span>
-                        <span className="font-black text-slate-800 dark:text-slate-200 text-xs whitespace-nowrap">
-                          {formatBdCurrency(b.total_cost)}
+                        <span className="text-[10px] text-sky-600 dark:text-sky-400 block mt-0.5 font-semibold">
+                          মোট আহরণ: {b.harvested_kg.toLocaleString()} কেজি
                         </span>
                       </div>
                     </div>
@@ -1106,8 +1232,8 @@ export default function FishFarmingPage() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredHarvests.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="p-8 text-center text-slate-400">
-                      কোন আহরণ রেকর্ড নেই
+                    <td colSpan={10} className="p-8 text-center text-slate-400">
+                      কোনো বিক্রয়কৃত মাছের আহরণ রেকর্ড নেই
                     </td>
                   </tr>
                 ) : (
@@ -1162,14 +1288,16 @@ export default function FishFarmingPage() {
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteHarvest(h)}
-                            className="w-7 h-7 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 flex items-center justify-center hover:bg-rose-100 transition-colors cursor-pointer"
-                            title="আহরণ রেকর্ড বাতিল করুন"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {!h.is_legacy_sale && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteHarvest(h)}
+                              className="w-7 h-7 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 flex items-center justify-center hover:bg-rose-100 transition-colors cursor-pointer"
+                              title="আহরণ রেকর্ড বাতিল করুন"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1183,7 +1311,7 @@ export default function FishFarmingPage() {
           <div className="md:hidden space-y-2.5 p-3">
             {filteredHarvests.length === 0 ? (
               <div className="p-8 text-center text-slate-400">
-                কোন আহরণ রেকর্ড নেই
+                কোনো বিক্রয়কৃত মাছের আহরণ রেকর্ড নেই
               </div>
             ) : (
               displayedHarvests.map((h) => (
@@ -1214,14 +1342,16 @@ export default function FishFarmingPage() {
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeleteHarvest(h)}
-                        className="w-7 h-7 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 flex items-center justify-center hover:bg-rose-100 transition-colors cursor-pointer"
-                        title="আহরণ রেকর্ড বাতিল করুন"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {!h.is_legacy_sale && (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteHarvest(h)}
+                          className="w-7 h-7 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 flex items-center justify-center hover:bg-rose-100 transition-colors cursor-pointer"
+                          title="আহরণ রেকর্ড বাতিল করুন"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1259,8 +1389,8 @@ export default function FishFarmingPage() {
             pageSizeOptions={[20, 50, 100, 200, 500]}
           />
         </div>
-      ) : activeTab === "ponds" ? (
-        /* Ponds Table */
+      ) : (
+        /* Ponds Cards */
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {data?.ponds.map((p) => (
             <div
@@ -1268,11 +1398,29 @@ export default function FishFarmingPage() {
               className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between"
             >
               <div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
                     {p.pond_code}
                   </span>
-                  <span className="text-xs text-slate-400">{p.status}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-slate-400 mr-1">{p.status}</span>
+                    <button
+                      type="button"
+                      onClick={() => setViewPond(p)}
+                      className="w-7 h-7 rounded-lg bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 border border-sky-200 dark:border-sky-800 flex items-center justify-center transition-colors cursor-pointer"
+                      title="পুকুরের বিবরণ ও খরচ দেখুন (Quick View)"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditPond(p)}
+                      className="w-7 h-7 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 flex items-center justify-center transition-colors cursor-pointer"
+                      title="পুকুর সম্পাদনা করুন"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <h3 className="text-base font-bold text-slate-800 dark:text-white mt-2">
                   {p.pond_name}
@@ -1280,9 +1428,21 @@ export default function FishFarmingPage() {
                 <div className="text-xs text-slate-500 mt-2 space-y-1">
                   <div>আয়তন: <span className="font-semibold text-slate-700 dark:text-slate-200">{p.area_decimal} শতাংশ</span></div>
                   <div>পানির গভীরতা: <span className="font-semibold text-slate-700 dark:text-slate-200">{p.water_depth_feet} ফুট</span></div>
+                  {p.location && (
+                    <div>অবস্থান: <span className="font-semibold text-slate-700 dark:text-slate-200">{p.location}</span></div>
+                  )}
+                  <div>
+                    অন্যান্য উৎপাদন খরচ:{" "}
+                    <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                      {formatBdCurrency(p.total_other_expenses || 0)}
+                    </span>
+                    {p.expenses_list && p.expenses_list.length > 0 && (
+                      <span className="text-[10px] text-slate-400 ml-1">({p.expenses_list.length} টি এন্ট্রি)</span>
+                    )}
+                  </div>
                 </div>
               </div>
-              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
+              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs gap-2">
                 <div>
                   <span className="text-slate-500">চলমান ব্যাচ: </span>
                   <span className="font-bold text-emerald-700 dark:text-emerald-400">
@@ -1301,58 +1461,78 @@ export default function FishFarmingPage() {
             </div>
           ))}
         </div>
-      ) : (
-        /* Saleable Fish Products Table */
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="table-header-brand bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white font-bold whitespace-nowrap">
-                  <th className="p-[10px]">পণ্য আইডি</th>
-                  <th className="p-[10px]">মাছের পণ্যের নাম</th>
-                  <th className="p-[10px] text-right">বর্তমান মজুত</th>
-                  <th className="p-[10px] text-right">উৎপাদন ব্যয়/কেজি</th>
-                  <th className="p-[10px] text-right">বিক্রয় দর/কেজি</th>
-                  <th className="p-[10px] text-right">মজুত পণ্যের মোট মূল্যায়ন</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {displayedProducts.map((sp) => (
-                  <tr
-                    key={sp.id}
-                    className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
-                  >
-                    <td className="p-[10px] font-medium text-slate-400">#{sp.id}</td>
-                    <td className="p-[10px] font-semibold text-slate-800 dark:text-white">
-                      {sp.product_name}
-                    </td>
-                    <td className="p-[10px] text-right font-bold text-emerald-700 dark:text-emerald-400 text-sm">
-                      {sp.stock_kg.toLocaleString()} kg
-                    </td>
-                    <td className="p-[10px] text-right font-medium text-slate-600 dark:text-slate-300">
-                      {formatBdCurrency(sp.cost_price)}
-                    </td>
-                    <td className="p-[10px] text-right font-bold text-sky-700 dark:text-sky-400">
-                      {formatBdCurrency(sp.sell_price)}
-                    </td>
-                    <td className="p-[10px] text-right font-bold text-slate-800 dark:text-slate-200">
-                      {formatBdCurrency(sp.stock_kg * sp.cost_price)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <Pagination
-            currentPage={productPage}
-            totalItems={data?.saleable_fish_products?.length || 0}
-            pageSize={productPageSize}
-            onPageChange={setProductPage}
-            onPageSizeChange={setProductPageSize}
-            pageSizeOptions={[20, 50, 100, 200, 500]}
-          />
-        </div>
       )}
+
+      {/* Compact Custom 3-Dot Action Dropdown Portal */}
+      {openMenuBatch &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              top: openMenuBatch.top,
+              left: openMenuBatch.left,
+              transform: openMenuBatch.openUp ? "translateY(-100%)" : "none",
+            }}
+            className="w-[156px] p-1 rounded-xl bg-white dark:bg-[#0f172a] border border-[#cbd5e1] dark:border-[#334155] shadow-xl z-[9999] space-y-0.5 animate-in fade-in zoom-in-95 duration-100"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const target = openMenuBatch.batch;
+                setOpenMenuBatch(null);
+                handleQuickSampling(target);
+              }}
+              className="w-full h-[27px] px-2.5 rounded-lg text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-amber-950/50 hover:text-amber-700 dark:hover:text-amber-300 flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Scale className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span>নমুনা ওজন</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = openMenuBatch.batch;
+                setOpenMenuBatch(null);
+                handleQuickMortality(target);
+              }}
+              className="w-full h-[27px] px-2.5 rounded-lg text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/50 hover:text-rose-600 dark:hover:text-rose-400 flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+              <span>মৃত মাছ</span>
+            </button>
+
+            <div className="my-0.5 border-t border-slate-100 dark:border-slate-800" />
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = openMenuBatch.batch;
+                setOpenMenuBatch(null);
+                handleOpenEditBatch(target);
+              }}
+              className="w-full h-[27px] px-2.5 rounded-lg text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-sky-950/50 hover:text-sky-700 dark:hover:text-sky-300 flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+              <span>সম্পাদনা করুন</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = openMenuBatch.batch;
+                setOpenMenuBatch(null);
+                setDeleteBatch(target);
+              }}
+              className="w-full h-[27px] px-2.5 rounded-lg text-[11px] font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-red-600 shrink-0" />
+              <span>মুছে ফেলুন</span>
+            </button>
+          </div>,
+          document.body
+        )}
 
       {/* ========================================================
           MODAL 1: NEW BATCH / FINGERLING STOCKING
@@ -1451,15 +1631,29 @@ export default function FishFarmingPage() {
                 </span>
               </div>
 
-              <div>
-                <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">
-                  মজুদের তারিখ
-                </label>
-                <CustomDatePicker
-                  value={stockingDate}
-                  onChange={setStockingDate}
-                  placeholder="মজুদের তারিখ নির্বাচন করুন"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">
+                    পোনার গড় ওজন (গ্রাম)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="যেমন: ২০ গ্রাম"
+                    value={fingerlingInitWeightG}
+                    onChange={(e) => setFingerlingInitWeightG(e.target.value)}
+                    className="h-[42px] w-full px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-white font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">
+                    মজুদের তারিখ
+                  </label>
+                  <CustomDatePicker
+                    value={stockingDate}
+                    onChange={setStockingDate}
+                    placeholder="মজুদের তারিখ নির্বাচন করুন"
+                  />
+                </div>
               </div>
 
               <div>
@@ -2035,19 +2229,25 @@ export default function FishFarmingPage() {
       )}
 
       {/* ========================================================
-          MODAL 6: NEW POND CREATION
+          MODAL 6: CREATE / EDIT POND MODAL
       ======================================================== */}
       {isPondModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 max-h-[90vh] flex flex-col justify-between">
-            <div className="bg-gradient-to-r from-emerald-800 to-green-700 p-4 text-white flex items-center justify-between">
+            <div className="bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] p-4 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Droplets className="w-5 h-5 text-sky-300" />
-                <h3 className="font-bold text-sm">নতুন পুকুর রেজিস্ট্রেশন</h3>
+                <h3 className="font-bold text-sm">
+                  {editingPond ? "পুকুর তথ্য সম্পাদনা (Edit Pond)" : "নতুন পুকুর রেজিস্ট্রেশন"}
+                </h3>
               </div>
               <button
-                onClick={() => setIsPondModalOpen(false)}
-                className="w-7 h-7 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center transition-colors"
+                type="button"
+                onClick={() => {
+                  setIsPondModalOpen(false);
+                  setEditingPond(null);
+                }}
+                className="w-7 h-7 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2091,7 +2291,7 @@ export default function FishFarmingPage() {
                   <input
                     type="number"
                     step="0.01"
-                    min="1"
+                    min="0"
                     value={pondAreaDecimal}
                     onChange={(e) => setPondAreaDecimal(e.target.value)}
                     className="h-[42px] w-full px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-white font-semibold"
@@ -2104,13 +2304,29 @@ export default function FishFarmingPage() {
                   <input
                     type="number"
                     step="0.1"
-                    min="1"
+                    min="0"
                     value={pondDepthFeet}
                     onChange={(e) => setPondDepthFeet(e.target.value)}
                     className="h-[42px] w-full px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-white font-semibold"
                   />
                 </div>
               </div>
+
+              {editingPond && (
+                <div>
+                  <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">স্ট্যাটাস</label>
+                  <CustomSelect
+                    options={[
+                      { value: "ACTIVE", label: "ACTIVE (সক্রিয়)" },
+                      { value: "FALLOW", label: "FALLOW (খালি)" },
+                      { value: "MAINTENANCE", label: "MAINTENANCE (পরিচর্যাধীন)" },
+                    ]}
+                    value={pondStatus}
+                    onChange={(v) => setPondStatus(String(v))}
+                    searchThreshold={99}
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">অবস্থান</label>
@@ -2140,21 +2356,169 @@ export default function FishFarmingPage() {
               <div className="shrink-0 bg-slate-50 dark:bg-[#1e293b] px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2.5 z-10">
                 <button
                   type="button"
-                  onClick={() => setIsPondModalOpen(false)}
-                  className="h-[38px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold transition-colors"
+                  onClick={() => {
+                    setIsPondModalOpen(false);
+                    setEditingPond(null);
+                  }}
+                  className="h-[38px] px-4 rounded-xl bg-[#dc2626] hover:bg-red-700 text-white font-semibold transition-colors cursor-pointer"
                 >
                   বাতিল
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="h-[38px] px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold flex items-center gap-1.5 transition-colors"
+                  className="h-[38px] px-5 rounded-xl bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] hover:from-[#0f3d21] hover:to-[#14532d] text-white font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  পুকুর সেভ করুন
+                  {editingPond ? "পরিবর্তন সংরক্ষণ করুন" : "পুকুর সেভ করুন"}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          MODAL 6B: POND QUICK VIEW & EXPENSES LIST
+      ======================================================== */}
+      {viewPond && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white p-4 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center">
+                  <Droplets className="w-5 h-5 text-sky-300" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm tracking-tight">{viewPond.pond_name}</h3>
+                  <p className="text-[11px] text-emerald-100 font-mono mt-0.5">
+                    {viewPond.pond_code} • {viewPond.area_decimal} শতাংশ • গভীরতা {viewPond.water_depth_feet} ফুট
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewPond(null)}
+                className="w-7 h-7 rounded-full bg-[#dc2626] hover:bg-red-700 text-white flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs flex-1 min-h-0">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] text-slate-500 block font-semibold">স্ট্যাটাস</span>
+                  <span className="font-bold text-emerald-700 dark:text-emerald-400">{viewPond.status}</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] text-slate-500 block font-semibold">চলমান ব্যাচ</span>
+                  <span className="font-bold text-slate-800 dark:text-white">{viewPond.active_batches_count} টি</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] text-slate-500 block font-semibold">অবস্থান</span>
+                  <span className="font-bold text-slate-800 dark:text-white truncate block">{viewPond.location || "—"}</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800">
+                  <span className="text-[10px] text-indigo-700 dark:text-indigo-300 block font-bold">মোট অন্যান্য খরচ</span>
+                  <span className="font-black text-indigo-700 dark:text-indigo-300">
+                    {formatBdCurrency(viewPond.total_other_expenses || 0)}
+                  </span>
+                </div>
+              </div>
+
+              {viewPond.note && (
+                <div className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/60 text-amber-900 dark:text-amber-200">
+                  <span className="font-bold">পুকুর নোট: </span>
+                  {viewPond.note}
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <h4 className="font-bold text-slate-800 dark:text-white text-xs flex items-center gap-1.5">
+                    <DollarSign className="w-4 h-4 text-indigo-600" />
+                    <span>এই পুকুরের ব্যাচভিত্তিক উৎপাদন খরচের তালিকা ({viewPond.expenses_list?.length || 0} টি)</span>
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstPondBatch = data?.batches.find((b) => b.pond_id === viewPond.id);
+                      setViewPond(null);
+                      if (firstPondBatch) setExpenseBatchId(firstPondBatch.id);
+                      setIsExpenseModalOpen(true);
+                    }}
+                    className="h-[28px] px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>নতুন খরচ যোগ</span>
+                  </button>
+                </div>
+
+                {!viewPond.expenses_list || viewPond.expenses_list.length === 0 ? (
+                  <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-700 text-slate-400">
+                    এই পুকুরে এখনো কোনো অন্যান্য উৎপাদন খরচ যুক্ত করা হয়নি।
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                          <th className="p-2.5">তারিখ ও ব্যাচ</th>
+                          <th className="p-2.5">খরচের খাত</th>
+                          <th className="p-2.5">বিবরণ</th>
+                          <th className="p-2.5 text-right">পরিমাণ (৳)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {viewPond.expenses_list.map((exp) => (
+                          <tr key={exp.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="p-2.5 whitespace-nowrap">
+                              <div className="font-bold text-slate-800 dark:text-slate-200">{exp.date}</div>
+                              <div className="text-[10px] font-mono text-slate-400">{exp.batch_no}</div>
+                            </td>
+                            <td className="p-2.5">
+                              <span className="inline-flex px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold text-[10.5px]">
+                                {exp.category}
+                              </span>
+                              <div className="text-[10px] text-slate-400 mt-0.5">{exp.payment_method}</div>
+                            </td>
+                            <td className="p-2.5 text-slate-600 dark:text-slate-300 max-w-[220px] break-words">
+                              {exp.details}
+                            </td>
+                            <td className="p-2.5 text-right font-black text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                              {formatBdCurrency(exp.amount)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="shrink-0 bg-slate-50 dark:bg-[#1e293b] px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = viewPond;
+                  setViewPond(null);
+                  handleOpenEditPond(target);
+                }}
+                className="h-[38px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>পুকুর সম্পাদনা</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewPond(null)}
+                className="h-[38px] px-5 rounded-xl bg-[#dc2626] hover:bg-red-700 text-white font-bold text-xs transition-colors cursor-pointer"
+              >
+                বন্ধ করুন
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -2230,17 +2594,6 @@ export default function FishFarmingPage() {
               </div>
 
               <div className="pt-2 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setViewBatch(null);
-                    handleQuickHarvest(viewBatch);
-                  }}
-                  className="flex-1 h-[36px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <Scale className="w-3.5 h-3.5" />
-                  <span>আহরণ করুন</span>
-                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -2353,6 +2706,17 @@ export default function FishFarmingPage() {
                   </span>
                 </div>
               </div>
+
+              {viewHarvest.note && (
+                <div className="p-3 rounded-xl bg-sky-50/60 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60 text-sky-900 dark:text-sky-200 font-medium">
+                  <span className="font-bold">বিক্রয় বিবরণ: </span>
+                  {viewHarvest.note
+                    .replace(/\|?\s*\[STAGE:(MEDIUM|LARGE)\]/g, "")
+                    .replace(/\|?\s*\[SOLD_PCS:\d+\]/g, "")
+                    .replace(/\|\s*\|/g, "|")
+                    .trim()}
+                </div>
+              )}
             </div>
 
             <div className="p-4 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center shrink-0">
@@ -2442,49 +2806,110 @@ export default function FishFarmingPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSaveEditBatch} className="flex flex-col">
-              <div className="p-5 space-y-3.5 text-xs">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    বর্তমান জীবিত মাছের সংখ্যা <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    required
-                    value={editBatchFormData.current_fish_count}
-                    onChange={(e) => setEditBatchFormData({ ...editBatchFormData, current_fish_count: e.target.value })}
-                    className="w-full h-[42px] px-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 font-bold focus:outline-emerald-600"
-                  />
+            <form onSubmit={handleSaveEditBatch} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+              <div className="p-5 space-y-3.5 text-xs overflow-y-auto max-h-[70vh]">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      পুকুর নির্বাচন
+                    </label>
+                    <CustomSelect
+                      options={
+                        data?.ponds.map((p) => ({
+                          value: String(p.id),
+                          label: p.pond_name,
+                        })) || []
+                      }
+                      value={editBatchFormData.pond_id}
+                      onChange={(v) => setEditBatchFormData({ ...editBatchFormData, pond_id: String(v) })}
+                      placeholder="পুকুর"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      মাছের প্রজাতি
+                    </label>
+                    <CustomSelect
+                      options={
+                        data?.species.map((s) => ({
+                          value: String(s.id),
+                          label: s.species_name,
+                        })) || []
+                      }
+                      value={editBatchFormData.species_id}
+                      onChange={(v) => setEditBatchFormData({ ...editBatchFormData, species_id: String(v) })}
+                      placeholder="প্রজাতি"
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    প্রারম্ভিক পোনার সংখ্যা <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    required
-                    value={editBatchFormData.fingerling_count}
-                    onChange={(e) => setEditBatchFormData({ ...editBatchFormData, fingerling_count: e.target.value })}
-                    className="w-full h-[42px] px-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 font-bold focus:outline-emerald-600"
-                  />
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      পোনা এন্ট্রি সংখ্যা <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      required
+                      value={editBatchFormData.fingerling_count}
+                      onChange={(e) => setEditBatchFormData({ ...editBatchFormData, fingerling_count: e.target.value })}
+                      className="w-full h-[42px] px-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 font-bold focus:outline-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      বর্তমান জীবন্ত মাছ <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      required
+                      value={editBatchFormData.current_fish_count}
+                      onChange={(e) => setEditBatchFormData({ ...editBatchFormData, current_fish_count: e.target.value })}
+                      className="w-full h-[42px] px-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 font-bold focus:outline-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      পোনার প্রারম্ভিক ওজন (গ্রাম)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="যেমন: ২০"
+                      value={editBatchFormData.init_weight_g}
+                      onChange={(e) => setEditBatchFormData({ ...editBatchFormData, init_weight_g: e.target.value })}
+                      className="w-full h-[42px] px-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 font-medium focus:outline-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      মজুদের তারিখ
+                    </label>
+                    <CustomDatePicker
+                      value={editBatchFormData.stocking_date}
+                      onChange={(v) => setEditBatchFormData({ ...editBatchFormData, stocking_date: v })}
+                      placeholder="তারিখ"
+                    />
+                  </div>
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                     স্ট্যাটাস
                   </label>
-                  <select
+                  <CustomSelect
+                    options={[
+                      { value: "ACTIVE", label: "ACTIVE" },
+                      { value: "PARTIALLY_HARVESTED", label: "PARTIALLY_HARVESTED" },
+                      { value: "COMPLETED", label: "COMPLETED" },
+                    ]}
                     value={editBatchFormData.status}
-                    onChange={(e) => setEditBatchFormData({ ...editBatchFormData, status: e.target.value })}
-                    className="w-full h-[42px] px-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 font-medium focus:outline-emerald-600"
-                  >
-                    <option value="ACTIVE">ACTIVE</option>
-                    <option value="PARTIALLY_HARVESTED">PARTIALLY_HARVESTED</option>
-                    <option value="COMPLETED">COMPLETED</option>
-                  </select>
+                    onChange={(v) => setEditBatchFormData({ ...editBatchFormData, status: String(v) })}
+                  />
                 </div>
 
                 <div>

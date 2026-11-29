@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireAuth } from "@/lib/auth";
-import { createPond } from "@/lib/fish-service";
+import { createPond, updatePond } from "@/lib/fish-service";
 import { recordActivity } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
@@ -103,6 +103,64 @@ export async function POST(req: NextRequest) {
     console.error("Fish Ponds POST Error:", error);
     return NextResponse.json(
       { status: "fail", message: error?.message || "Failed to create pond" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PUT(req: NextRequest) {
+  try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) {
+      return authResult.errorResponse;
+    }
+
+    const body = await req.json();
+    const { id, pond_code, pond_name, location, area_decimal, water_depth_feet, status, note } = body;
+
+    if (!id || !pond_code || !pond_name) {
+      return NextResponse.json(
+        { status: "fail", message: "পুকুর আইডি, কোড এবং নাম প্রদান করা আবশ্যক" },
+        { status: 400 }
+      );
+    }
+
+    const updated = await updatePond({
+      id: Number(id),
+      pondCode: pond_code,
+      pondName: pond_name,
+      location,
+      areaDecimal: area_decimal !== undefined ? Number(area_decimal) : undefined,
+      waterDepthFeet: water_depth_feet !== undefined ? Number(water_depth_feet) : undefined,
+      status,
+      note,
+      userId: authResult.user.id,
+    });
+
+    try {
+      await recordActivity({
+        req,
+        userId: authResult.user.id,
+        action: "UPDATE",
+        module: "Fish Farming",
+        entityId: String(updated.id),
+        description: `Updated fish pond "${updated.pond_name}" (${updated.pond_code})`,
+      });
+    } catch {}
+
+    return NextResponse.json({
+      status: "success",
+      data: {
+        id: Number(updated.id),
+        pond_code: updated.pond_code,
+        pond_name: updated.pond_name,
+      },
+      message: "পুকুরের তথ্য সফলভাবে হালনাগাদ করা হয়েছে",
+    });
+  } catch (error: any) {
+    console.error("Fish Ponds PUT Error:", error);
+    return NextResponse.json(
+      { status: "fail", message: error?.message || "Failed to update pond" },
       { status: 500 }
     );
   }

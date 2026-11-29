@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomDatePicker, CustomSelect, useToast, Pagination, PageSkeleton, DeleteConfirmModal } from "@/components/ui";
+import { StageAgeDropdown } from "@/components/stage-age-dropdown";
 
 interface Flock {
   id: number;
@@ -38,6 +39,9 @@ interface Flock {
   chick_birds?: number;
   medium_birds?: number;
   adult_birds?: number;
+  sold_medium_birds?: number;
+  sold_large_birds?: number;
+  sold_total_birds?: number;
   age_stage?: 1 | 2 | 3;
   age_stage_label?: string;
   avg_weight_display?: string;
@@ -209,7 +213,7 @@ export default function ChickenManagementPage() {
       breed: f.breed || "",
       initial_chicks_count: String(f.initial_chicks_count ?? f.current_birds ?? 0),
       housing_date: f.housing_date || new Date().toISOString().split("T")[0],
-      avg_weight_g: f.init_weight_input || (f.avg_weight_g ? String(f.avg_weight_g) : ""),
+      avg_weight_g: f.init_weight_input || "",
       daily_feed_g: String(f.daily_feed_rate_g || 120),
       supplier_id: f.supplier_id_input || "",
       unit_price: f.unit_price_input || "",
@@ -499,15 +503,23 @@ export default function ChickenManagementPage() {
 
       {/* 3. Search & Filters Bar */}
       <div className="bg-white dark:bg-[#0f172a] p-3 rounded-2xl border border-[#cbd5e1] dark:border-[#334155] flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-        <div className="relative flex-1 max-w-sm">
-          <input
-            type="text"
-            placeholder="শেডের নাম, ব্যাচ বা জাত দিয়ে খুঁজুন..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full h-[38px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 font-medium"
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1">
+          <div className="relative flex-1 max-w-sm">
+            <input
+              type="text"
+              placeholder="শেডের নাম, ব্যাচ বা জাত দিয়ে খুঁজুন..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full h-[38px] pl-9 pr-3 rounded-xl bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 font-medium"
+            />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+          </div>
+
+          <StageAgeDropdown
+            domain="POULTRY"
+            onUpdated={loadData}
+            triggerClassName="h-[38px]"
           />
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
         </div>
 
         <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">
@@ -531,7 +543,6 @@ export default function ChickenManagementPage() {
                 <th className="p-[10px] text-center">বর্তমান মুরগি</th>
                 <th className="p-[10px] text-center">বয়স</th>
                 <th className="p-[10px] text-center">দৈনিক খাবার</th>
-                <th className="p-[10px] text-center">গড় ওজন</th>
                 <th className="p-[10px] text-center">মারা গেছে</th>
                 <th className="p-[10px] text-center">স্ট্যাটাস</th>
                 <th className="p-[10px] text-center w-28">অ্যাকশন</th>
@@ -540,14 +551,14 @@ export default function ChickenManagementPage() {
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {loading ? (
                 <tr>
-                  <td colSpan={13} className="p-[10px] py-10 text-center text-slate-400">
+                  <td colSpan={12} className="p-[10px] py-10 text-center text-slate-400">
                     <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-emerald-600" />
                     <span>মুরগির শেড ডাটা লোড হচ্ছে...</span>
                   </td>
                 </tr>
               ) : filteredFlocks.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="p-[10px] py-10 text-center text-slate-400 font-bold">
+                  <td colSpan={12} className="p-[10px] py-10 text-center text-slate-400 font-bold">
                     কোনো মুরগির শেড পাওয়া যায়নি। &quot;নতুন মুরগি / বাচ্চা যুক্ত করুন&quot; বাটনে ক্লিক করুন।
                   </td>
                 </tr>
@@ -563,6 +574,9 @@ export default function ChickenManagementPage() {
                     const chickBirds = flock.chick_birds ?? (stage === 1 ? liveBirds : 0);
                     const mediumBirds = flock.medium_birds ?? (stage === 2 ? liveBirds : 0);
                     const adultBirds = flock.adult_birds ?? (stage === 3 ? liveBirds : 0);
+                    const soldMedium = Number(flock.sold_medium_birds ?? 0);
+                    const soldLarge = Number(flock.sold_large_birds ?? 0);
+                    const soldTotal = Number(flock.sold_total_birds ?? soldMedium + soldLarge);
                     const stageLabel =
                       flock.age_stage_label ||
                       (stage === 3
@@ -573,6 +587,15 @@ export default function ChickenManagementPage() {
                     const weightDisplay =
                       flock.avg_weight_display ||
                       (stage === 3 ? "১.৬০ কেজি" : stage === 2 ? "৮৫০ গ্রাম" : "৫০ গ্রাম");
+                    const rawInitW = (flock.init_weight_input || "").trim();
+                    const initialWeightDisplay = (() => {
+                      if (!rawInitW) return "45 গ্রাম";
+                      if (/^\d+(\.\d+)?$/.test(rawInitW)) {
+                        const n = parseFloat(rawInitW);
+                        return n >= 1000 ? `${(n / 1000).toFixed(2)} কেজি` : `${n} গ্রাম`;
+                      }
+                      return rawInitW;
+                    })();
                     const actualIdx = (currentPage - 1) * pageSize + idx;
 
                     return (
@@ -599,20 +622,54 @@ export default function ChickenManagementPage() {
                             </span>
                           </div>
                         </td>
-                        <td className="p-[10px] text-center font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {Number(flock.initial_chicks_count || flock.current_birds || 0).toLocaleString("en-US")} পিস
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <div className="font-semibold text-slate-700 dark:text-slate-200">
+                            {Number(flock.initial_chicks_count || flock.current_birds || 0).toLocaleString("en-US")} পিস
+                          </div>
+                          <div className="text-[10px] text-slate-400 font-semibold mt-0.5">
+                            গড় ওজন: {initialWeightDisplay}
+                          </div>
                         </td>
                         <td className="p-[10px] text-center font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
                           {chickBirds > 0 ? `${chickBirds.toLocaleString("en-US")} টি` : "0"}
                         </td>
-                        <td className="p-[10px] text-center font-bold text-sky-700 dark:text-sky-400 whitespace-nowrap">
-                          {mediumBirds > 0 ? `${mediumBirds.toLocaleString("en-US")} টি` : "0"}
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <div className="font-bold text-sky-700 dark:text-sky-400">
+                            {mediumBirds > 0 ? `${mediumBirds.toLocaleString("en-US")} টি` : "0"}
+                          </div>
+                          {mediumBirds > 0 && (
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold mt-0.5">
+                              গড় ওজন: {weightDisplay}
+                            </div>
+                          )}
+                          {(soldMedium > 0 || mediumBirds > 0) && (
+                            <div className={`text-[10px] font-bold mt-0.5 ${soldMedium > 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-400"}`}>
+                              বিক্রি: {soldMedium.toLocaleString("en-US")} টি
+                            </div>
+                          )}
                         </td>
-                        <td className="p-[10px] text-center font-bold text-orange-600 dark:text-orange-400 whitespace-nowrap">
-                          {adultBirds > 0 ? `${adultBirds.toLocaleString("en-US")} টি` : "0"}
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <div className="font-bold text-orange-600 dark:text-orange-400">
+                            {adultBirds > 0 ? `${adultBirds.toLocaleString("en-US")} টি` : "0"}
+                          </div>
+                          {adultBirds > 0 && (
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold mt-0.5">
+                              গড় ওজন: {weightDisplay}
+                            </div>
+                          )}
+                          {(soldLarge > 0 || adultBirds > 0) && (
+                            <div className={`text-[10px] font-bold mt-0.5 ${soldLarge > 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-400"}`}>
+                              বিক্রি: {soldLarge.toLocaleString("en-US")} টি
+                            </div>
+                          )}
                         </td>
-                        <td className="p-[10px] text-center font-black text-emerald-700 dark:text-emerald-400 text-sm whitespace-nowrap">
-                          {liveBirds.toLocaleString("en-US")}
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <div className="font-black text-emerald-700 dark:text-emerald-400 text-sm">
+                            {liveBirds.toLocaleString("en-US")}
+                          </div>
+                          <div className={`text-[10px] font-bold mt-0.5 ${soldTotal > 0 ? "text-sky-600 dark:text-sky-400" : "text-slate-400"}`}>
+                            মোট বিক্রি: {soldTotal.toLocaleString("en-US")} টি
+                          </div>
                         </td>
                         <td className="p-[10px] text-center whitespace-nowrap">
                           <span className="font-bold text-slate-800 dark:text-slate-200">
@@ -627,11 +684,6 @@ export default function ChickenManagementPage() {
                             {flockDailyFeedKg} কেজি
                           </span>
                           <div className="text-[10px] text-slate-400">{feedRateG} গ্রাম/মুরগি/দিন</div>
-                        </td>
-                        <td className="p-[10px] text-center whitespace-nowrap">
-                          <span className="font-bold text-slate-700 dark:text-slate-300">
-                            {weightDisplay}
-                          </span>
                         </td>
                         <td className="p-[10px] text-center whitespace-nowrap">
                           <span className="font-bold text-rose-600 dark:text-rose-400">

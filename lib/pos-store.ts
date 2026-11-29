@@ -1,16 +1,23 @@
 import { create } from "zustand";
 
+export interface StockSourceMeta {
+  source_type: "EGG" | "CHICKEN" | "FISH";
+  source_id: number;
+  egg_grade?: "LARGE" | "SMALL" | "BROKEN";
+}
+
 export interface CartItem {
+  cart_key?: string;
   product_id: number;
   product_name: string;
   barcode: string;
   cost_price: number;
   selling_price: number;
   base_price?: number;
+  base_unit?: string;
   quantity: number;
   stock: number;
   unit: string;
-  // Specific agricultural / aquaculture unit breakdown
   selected_unit?: string;
   weight_kg?: number;
   weight_gram?: number;
@@ -18,6 +25,7 @@ export interface CartItem {
   category?: string | null;
   line_discount?: number;
   manual_line_total?: number | null;
+  stock_source?: StockSourceMeta | null;
 }
 
 export interface Customer {
@@ -29,13 +37,17 @@ export interface Customer {
   previous_due_amount: number;
 }
 
+function getItemKey(item: { cart_key?: string; product_id: number }): string {
+  return item.cart_key || String(item.product_id);
+}
+
 interface PosState {
   cart: CartItem[];
   selectedCustomer: Customer | null;
   discount: number;
   discountType: "flat" | "percent";
   deliveryCharge: number;
-  returnAdjustment: number; // Also serves as Exchange Amount
+  returnAdjustment: number;
   exchangeType: "NONE" | "EGGS" | "FEED" | "BAGS" | "CUSTOM";
   exchangeEggQty: number;
   exchangeEggRate: number;
@@ -48,12 +60,12 @@ interface PosState {
 
   // Actions
   addItem: (item: Omit<CartItem, "quantity">, qty?: number) => void;
-  updateQty: (productId: number, qty: number) => void;
-  updatePrice: (productId: number, price: number) => void;
-  updateLineDiscount: (productId: number, discount: number) => void;
-  updateUnit: (productId: number, unit: string) => void;
+  updateQty: (idOrKey: number | string, qty: number) => void;
+  updatePrice: (idOrKey: number | string, price: number) => void;
+  updateLineDiscount: (idOrKey: number | string, discount: number) => void;
+  updateUnit: (idOrKey: number | string, unit: string) => void;
   updateUnitSelection: (
-    productId: number,
+    idOrKey: number | string,
     data: {
       quantity: number;
       selected_unit?: string;
@@ -62,7 +74,7 @@ interface PosState {
       price?: number;
     }
   ) => void;
-  removeItem: (productId: number) => void;
+  removeItem: (idOrKey: number | string) => void;
   clearCart: () => void;
 
   setCustomer: (customer: Customer | null) => void;
@@ -110,11 +122,16 @@ export const usePosStore = create<PosState>((set, get) => ({
 
   addItem: (product, qty = 1) => {
     const { cart } = get();
-    const existingIndex = cart.findIndex((item) => item.product_id === product.product_id);
+    const targetKey = getItemKey(product);
+    const existingIndex = cart.findIndex((item) => getItemKey(item) === targetKey);
 
     if (existingIndex > -1) {
       const updated = [...cart];
-      updated[existingIndex].quantity += qty;
+      updated[existingIndex] = {
+        ...updated[existingIndex],
+        quantity: Number((updated[existingIndex].quantity + qty).toFixed(3)),
+        selling_price: product.selling_price,
+      };
       set({ cart: updated });
     } else {
       set({
@@ -122,8 +139,10 @@ export const usePosStore = create<PosState>((set, get) => ({
           ...cart,
           {
             ...product,
+            cart_key: targetKey,
             quantity: qty,
-            base_price: product.selling_price,
+            base_price: product.base_price ?? product.selling_price,
+            base_unit: product.base_unit ?? product.unit ?? "Piece",
             unit: product.unit || "Piece",
             selected_unit: product.unit || "Piece",
           },
@@ -132,18 +151,19 @@ export const usePosStore = create<PosState>((set, get) => ({
     }
   },
 
-  updateQty: (productId, qty) => {
+  updateQty: (idOrKey, qty) => {
     const { cart } = get();
+    const keyStr = String(idOrKey);
     if (qty <= 0) {
       set({
-        cart: cart.filter((i) => i.product_id !== productId),
+        cart: cart.filter((i) => getItemKey(i) !== keyStr && String(i.product_id) !== keyStr),
       });
       return;
     }
 
     set({
       cart: cart.map((item) => {
-        if (item.product_id === productId) {
+        if (getItemKey(item) === keyStr || String(item.product_id) === keyStr) {
           return { ...item, quantity: qty };
         }
         return item;
@@ -151,11 +171,12 @@ export const usePosStore = create<PosState>((set, get) => ({
     });
   },
 
-  updatePrice: (productId, price) => {
+  updatePrice: (idOrKey, price) => {
     const { cart } = get();
+    const keyStr = String(idOrKey);
     set({
       cart: cart.map((item) => {
-        if (item.product_id === productId) {
+        if (getItemKey(item) === keyStr || String(item.product_id) === keyStr) {
           return { ...item, selling_price: Math.max(0, price) };
         }
         return item;
@@ -163,11 +184,12 @@ export const usePosStore = create<PosState>((set, get) => ({
     });
   },
 
-  updateLineDiscount: (productId, lineDiscount) => {
+  updateLineDiscount: (idOrKey, lineDiscount) => {
     const { cart } = get();
+    const keyStr = String(idOrKey);
     set({
       cart: cart.map((item) => {
-        if (item.product_id === productId) {
+        if (getItemKey(item) === keyStr || String(item.product_id) === keyStr) {
           const maxDiscount = item.selling_price * item.quantity;
           return { ...item, line_discount: Math.min(maxDiscount, Math.max(0, lineDiscount)) };
         }
@@ -176,26 +198,42 @@ export const usePosStore = create<PosState>((set, get) => ({
     });
   },
 
-  updateUnit: (productId, newUnit) => {
+  updateUnit: (idOrKey, newUnit) => {
     const { cart } = get();
+    const keyStr = String(idOrKey);
     set({
       cart: cart.map((item) => {
-        if (item.product_id === productId) {
-          const base = item.base_price || item.selling_price;
+        if (getItemKey(item) === keyStr || String(item.product_id) === keyStr) {
+          const base = item.base_price ?? item.selling_price;
           let newPrice = item.selling_price;
           const normUnit = (newUnit || "").toLowerCase();
           const cat = (item.category || "").toLowerCase();
           const name = (item.product_name || "").toLowerCase();
-          const isEgg = cat.includes("egg") || cat.includes("ডিম") || name.includes("egg") || name.includes("ডিম");
+          const isEgg =
+            item.stock_source?.source_type === "EGG" ||
+            cat.includes("egg") ||
+            cat.includes("ডিম") ||
+            name.includes("egg") ||
+            name.includes("ডিম");
+          const isFish =
+            item.stock_source?.source_type === "FISH" ||
+            cat.includes("fish") ||
+            cat.includes("মাছ");
 
           if (isEgg) {
             if (normUnit.includes("hali") || normUnit.includes("হালি")) {
               newPrice = Number((base * 4).toFixed(2));
-            } else if (normUnit.includes("dozen") || normUnit.includes("ডজন")) {
+            } else if (normUnit.includes("dozen") || normUnit.includes("dorjon") || normUnit.includes("ডজন")) {
               newPrice = Number((base * 12).toFixed(2));
-            } else if (normUnit.includes("tray") || normUnit.includes("খাঁচা") || normUnit.includes("case")) {
+            } else if (normUnit.includes("tray") || normUnit.includes("khacha") || normUnit.includes("খাঁচা")) {
               newPrice = Number((base * 30).toFixed(2));
             } else if (normUnit.includes("piece") || normUnit.includes("পিস") || normUnit.includes("pcs")) {
+              newPrice = Number(base.toFixed(2));
+            }
+          } else if (isFish && (item.base_unit === "Kg" || !item.base_unit)) {
+            if (normUnit === "gram" || normUnit === "গ্রাম") {
+              newPrice = Number((base / 1000).toFixed(3));
+            } else if (normUnit === "kg" || normUnit === "কেজি") {
               newPrice = Number(base.toFixed(2));
             }
           }
@@ -213,11 +251,12 @@ export const usePosStore = create<PosState>((set, get) => ({
     });
   },
 
-  updateUnitSelection: (productId, data) => {
+  updateUnitSelection: (idOrKey, data) => {
     const { cart } = get();
+    const keyStr = String(idOrKey);
     set({
       cart: cart.map((item) => {
-        if (item.product_id === productId) {
+        if (getItemKey(item) === keyStr || String(item.product_id) === keyStr) {
           const nextUnit = data.selected_unit || item.unit;
           return {
             ...item,
@@ -234,10 +273,11 @@ export const usePosStore = create<PosState>((set, get) => ({
     });
   },
 
-  removeItem: (productId) => {
+  removeItem: (idOrKey) => {
     const { cart } = get();
+    const keyStr = String(idOrKey);
     set({
-      cart: cart.filter((i) => i.product_id !== productId),
+      cart: cart.filter((i) => getItemKey(i) !== keyStr && String(i.product_id) !== keyStr),
     });
   },
 

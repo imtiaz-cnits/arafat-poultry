@@ -4,6 +4,12 @@ import { recordStockMovement } from "@/lib/stock-service";
 import { recordPartyTransaction } from "@/lib/party-ledger-service";
 import { recordFinancialTransaction, getAccountByPaymentMethod } from "@/lib/financial-service";
 import { logAudit } from "@/lib/audit-service";
+import { calculateAgeInMonthsAndDays } from "@/lib/unit-service";
+import {
+  getStageAgeConfig,
+  DEFAULT_STAGE_AGE_CONFIG,
+  StageAgeConfig,
+} from "@/lib/age-stage-config";
 
 export interface CreateFishBatchParams {
   pondId: bigint | number;
@@ -284,6 +290,14 @@ export async function recordGrowthSample(params: RecordGrowthSampleParams) {
 
     const avgWeightG = (sampleWeightKg / sampleCount) * 1000;
     const estimatedBiomassKg = (batch.current_fish_count * avgWeightG) / 1000;
+    const existingMeta = parseFishBatchNoteMetadata(batch.note);
+    const updatedNote = [
+      existingMeta.cleanNote,
+      existingMeta.initWeightStr ? `ওজন: ${existingMeta.initWeightStr}g` : "",
+      `সমন্বিত_ওজন: ${Math.round(avgWeightG)}g`,
+    ]
+      .filter(Boolean)
+      .join(" | ");
 
     await tx.fish_samplings.create({
       data: {
@@ -303,6 +317,7 @@ export async function recordGrowthSample(params: RecordGrowthSampleParams) {
       data: {
         latest_avg_weight_g: new Prisma.Decimal(avgWeightG.toFixed(2)),
         estimated_biomass_kg: new Prisma.Decimal(estimatedBiomassKg.toFixed(3)),
+        note: updatedNote || null,
       },
     });
 
@@ -571,13 +586,109 @@ function sanitizeFishPondName(name: string | null | undefined): string {
   return name;
 }
 
+/**
+ * Helper: Parse note metadata & compute 3-stage age + dynamic weight for Fish Batches
+ * Stage 1 (< 45 days): পোনা মাছ (Fingerling)
+ * Stage 2 (45 - 119 days): মাঝারি মাছ (Medium / Grower)
+ * Stage 3 (>= 120 days): বড় মাছ (Large / Adult — Medium becomes 0)
+ */
+export function parseFishBatchNoteMetadata(note?: string | null) {
+  const raw = note || "";
+  let initWeightStr = "";
+  let manualWeightStr = "";
+  const cleanParts: string[] = [];
+
+  raw.split("|").forEach((part) => {
+    const trimmed = part.trim();
+    if (!trimmed) return;
+    if (trimmed.startsWith("ওজন:")) {
+      initWeightStr = trimmed.replace("ওজন:", "").replace(/g$/i, "").trim();
+    } else if (trimmed.startsWith("সমন্বিত_ওজন:")) {
+      manualWeightStr = trimmed.replace("সমন্বিত_ওজন:", "").replace(/g$/i, "").trim();
+    } else {
+      cleanParts.push(trimmed);
+    }
+  });
+
+  const initMatch = initWeightStr.match(/[\d.]+/);
+  const initWeightNum = initMatch ? parseFloat(initMatch[0]) : 0;
+  const manualMatch = manualWeightStr.match(/[\d.]+/);
+  const manualWeightNum = manualMatch ? parseFloat(manualMatch[0]) : 0;
+
+  return {
+    initWeightStr,
+    initWeightNum,
+    manualWeightStr,
+    manualWeightNum,
+    cleanNote: cleanParts.filter(Boolean).join(" | "),
+  };
+}
+
+export function computeThreeStageFishMetrics(
+  totalDays: number,
+  currentFishCount: number,
+  initWeightNum?: number,
+  manualWeightNum?: number,
+  stageConfig?: StageAgeConfig
+) {
+  const safeDays = Math.max(0, totalDays);
+  const fish = Math.max(0, currentFishCount);
+  const s1Max = stageConfig?.stage1MaxDays ?? DEFAULT_STAGE_AGE_CONFIG.stage1MaxDays;
+  const s2Max = stageConfig?.stage2MaxDays ?? DEFAULT_STAGE_AGE_CONFIG.stage2MaxDays;
+  const stage2Span = Math.max(1, s2Max - s1Max);
+
+  let age_stage: 1 | 2 | 3 = 1;
+  let age_stage_label = "১ম ধাপ (পোনা)";
+  let pona_fish = 0;
+  let medium_fish = 0;
+  let large_fish = 0;
+  let estGrams = 20;
+
+  if (safeDays <= s1Max) {
+    age_stage = 1;
+    age_stage_label = "১ম ধাপ (পোনা)";
+    pona_fish = fish;
+    const baseG = initWeightNum && initWeightNum > 0 && initWeightNum < 200 ? initWeightNum : 20;
+    estGrams = Math.round(baseG + safeDays * ((190 - baseG) / Math.max(1, s1Max + 1)));
+  } else if (safeDays <= s2Max) {
+    age_stage = 2;
+    age_stage_label = "২য় ধাপ (মাঝারি)";
+    medium_fish = fish;
+    estGrams = Math.round(250 + ((safeDays - (s1Max + 1)) / stage2Span) * 600);
+  } else {
+    age_stage = 3;
+    age_stage_label = "৩য় ধাপ (বড় মাছ)";
+    large_fish = fish;
+    const estKg = Math.min(2.2, 1.05 + ((safeDays - (s2Max + 1)) / 150) * 1.15);
+    estGrams = Math.round(estKg * 1000);
+  }
+
+  if (manualWeightNum && manualWeightNum > 0) {
+    estGrams = Math.round(manualWeightNum);
+  }
+
+  const avg_weight_display =
+    estGrams >= 1000 ? `${(estGrams / 1000).toFixed(2)} কেজি` : `${estGrams} গ্রাম`;
+  const dynamic_biomass_kg = parseFloat(((fish * estGrams) / 1000).toFixed(2));
+
+  return {
+    age_stage,
+    age_stage_label,
+    pona_fish,
+    medium_fish,
+    large_fish,
+    avg_weight_g: estGrams,
+    avg_weight_display,
+    dynamic_biomass_kg,
+  };
+}
+
 export async function getFishFarmingDashboardData() {
-  const [ponds, species, batches, harvests, saleableFishProducts] = await Promise.all([
+  const [ponds, species, batches, soldHarvests, fishSaleMovements, saleableFishProducts, allPondExpenses, batchExpenseAuditLogs, fishStageConfig] = await Promise.all([
     prisma.fish_ponds.findMany({
       orderBy: { id: "desc" },
       include: {
         fish_batches: {
-          where: { status: { in: ["ACTIVE", "PARTIALLY_HARVESTED"] } },
           include: { fish_species: true },
         },
       },
@@ -592,6 +703,12 @@ export async function getFishFarmingDashboardData() {
       },
     }),
     prisma.fish_harvests.findMany({
+      where: {
+        OR: [
+          { harvest_no: { startsWith: "ORD-" } },
+          { note: { contains: "বিক্রয় মেমো" } },
+        ],
+      },
       orderBy: { id: "desc" },
       include: {
         fish_batches: {
@@ -599,12 +716,34 @@ export async function getFishFarmingDashboardData() {
         },
         products: true,
       },
-      take: 50,
+      take: 200,
+    }),
+    prisma.stock_movements.findMany({
+      where: {
+        movement_type: "SALE_OUTWARD",
+        OR: [
+          { note: { contains: "[FISH_BATCH:" } },
+          { products: { surface_finish: { startsWith: "FISH_BATCH:" } } },
+        ],
+      },
+      orderBy: { id: "desc" },
+      include: {
+        products: {
+          select: {
+            id: true,
+            product_name: true,
+            surface_finish: true,
+            grade: true,
+          },
+        },
+      },
+      take: 200,
     }),
     prisma.products.findMany({
       where: {
         status: "active",
         OR: [
+          { surface_finish: { startsWith: "FISH_BATCH:" } },
           { product_name: { contains: "Fish" } },
           { product_name: { contains: "মাছ" } },
           { product_name: { contains: "পাঙ্গাশ" } },
@@ -614,7 +753,193 @@ export async function getFishFarmingDashboardData() {
         ],
       },
     }),
+    prisma.expenses.findMany({
+      where: {
+        OR: [
+          { expense_details: { contains: "[POND:" } },
+          { expense_details: { contains: "পুকুর:" } },
+        ],
+      },
+      orderBy: { id: "desc" },
+      include: {
+        expense_types: true,
+        users_expenses_user_idTousers: { select: { name: true } },
+      },
+      take: 300,
+    }),
+    prisma.audit_logs.findMany({
+      where: {
+        entity_type: "FISH_BATCH",
+        action: "UPDATE",
+      },
+      orderBy: { id: "desc" },
+      take: 300,
+    }),
+    getStageAgeConfig("FISH"),
   ]);
+
+  const batchById = new Map<number, (typeof batches)[number]>();
+  const batchMetricsById = new Map<number, ReturnType<typeof computeThreeStageFishMetrics>>();
+  for (const b of batches) {
+    const bId = Number(b.id);
+    batchById.set(bId, b);
+    const age = calculateAgeInMonthsAndDays(b.stocking_date, new Date());
+    const noteMeta = parseFishBatchNoteMetadata(b.note);
+    batchMetricsById.set(
+      bId,
+      computeThreeStageFishMetrics(age.totalDays, b.current_fish_count, noteMeta.initWeightNum, noteMeta.manualWeightNum, fishStageConfig)
+    );
+  }
+
+  // Build unified sold-fish harvest list (only sold fish count as harvests)
+  const recordedHarvestOrderKeys = new Set<string>();
+  const unifiedSoldHarvests: Array<{
+    id: number;
+    batch_id: number;
+    harvest_no: string;
+    pond_name: string;
+    species_name: string;
+    product_name: string;
+    harvest_type: string;
+    fish_count: number;
+    total_weight_kg: number;
+    avg_weight_kg: number;
+    cost_per_kg: number;
+    cost_allocated: number;
+    date: string;
+    stage: "MEDIUM" | "LARGE";
+    note: string | null;
+    is_legacy_sale?: boolean;
+  }> = [];
+
+  for (const h of soldHarvests) {
+    const baseOrderNo = h.harvest_no.replace(/-\d+$/, "");
+    recordedHarvestOrderKeys.add(`${h.harvest_no}:${Number(h.batch_id)}`);
+    recordedHarvestOrderKeys.add(`${baseOrderNo}:${Number(h.batch_id)}`);
+
+    const noteStr = h.note || "";
+    const stageMatch = noteStr.match(/\[STAGE:(MEDIUM|LARGE)\]/);
+    const stage: "MEDIUM" | "LARGE" = stageMatch
+      ? (stageMatch[1] as "MEDIUM" | "LARGE")
+      : (h.products?.product_name || "").includes("মাঝারি")
+      ? "MEDIUM"
+      : "LARGE";
+
+    unifiedSoldHarvests.push({
+      id: Number(h.id),
+      batch_id: Number(h.batch_id),
+      harvest_no: h.harvest_no,
+      pond_name: sanitizeFishPondName(h.fish_batches.fish_ponds.pond_name),
+      species_name: h.fish_batches.fish_species.species_name,
+      product_name: h.products.product_name,
+      harvest_type: h.harvest_type,
+      fish_count: h.fish_count,
+      total_weight_kg: Number(h.total_weight_kg),
+      avg_weight_kg: Number(h.avg_weight_kg),
+      cost_per_kg: Number(h.cost_per_kg),
+      cost_allocated: Number(h.cost_allocated),
+      date: h.date.toISOString().split("T")[0],
+      stage,
+      note: h.note || null,
+    });
+  }
+
+  // Include prior POS fish sales (e.g. made before auto-harvest insertion) without duplicating
+  for (const m of fishSaleMovements) {
+    const noteStr = m.note || "";
+    const sf = m.products?.surface_finish || "";
+    const batchMatch = noteStr.match(/\[FISH_BATCH:(\d+)\]/) || sf.match(/^FISH_BATCH:(\d+)/);
+    if (!batchMatch) continue;
+    const bId = parseInt(batchMatch[1], 10);
+    const refNo = m.reference_no || `ORD-${m.reference_id || m.id}`;
+    if (recordedHarvestOrderKeys.has(`${refNo}:${bId}`)) continue;
+
+    const batch = batchById.get(bId);
+    if (!batch) continue;
+    recordedHarvestOrderKeys.add(`${refNo}:${bId}`);
+
+    const stageMetrics = batchMetricsById.get(bId);
+    const avgFishG = Math.max(15, stageMetrics?.avg_weight_g || Number(batch.latest_avg_weight_g || 500));
+
+    const kgMatch = noteStr.match(/\[SOLD_KG:([\d.]+)\]/);
+    const pcsMatch = noteStr.match(/\[SOLD_PCS:(\d+)\]/);
+    const isGramUnit = /\(([\d.]+)\s*(gram|গ্রাম)/i.test(noteStr);
+    const isPcsUnit = /\(([\d.]+)\s*(piece|pcs|পিস|টি)/i.test(noteStr);
+
+    let totalWeightKg = kgMatch ? parseFloat(kgMatch[1]) : Number(m.quantity || 0);
+    let fishCount = pcsMatch ? parseInt(pcsMatch[1], 10) : 0;
+
+    if (!kgMatch && isGramUnit) {
+      totalWeightKg = parseFloat((Number(m.quantity || 0) / 1000).toFixed(3));
+    } else if (!kgMatch && isPcsUnit) {
+      fishCount = Math.max(1, Math.round(Number(m.quantity || 0)));
+      totalWeightKg = parseFloat(((fishCount * avgFishG) / 1000).toFixed(3));
+    }
+    if (!fishCount || fishCount <= 0) {
+      fishCount = Math.max(1, Math.round((totalWeightKg * 1000) / avgFishG));
+    }
+
+    const avgWeightKg = fishCount > 0 ? parseFloat((totalWeightKg / fishCount).toFixed(3)) : 0;
+    const totalBatchCost =
+      Number(batch.fingerling_total_cost) +
+      Number(batch.accumulated_feed_cost) +
+      Number(batch.accumulated_other_expenses);
+    const denom = Math.max(1, batch.fingerling_count);
+    const costAllocated = parseFloat(((totalBatchCost / denom) * fishCount).toFixed(2));
+    const costPerKg = totalWeightKg > 0 ? parseFloat((costAllocated / totalWeightKg).toFixed(2)) : 0;
+
+    const stageMatch = noteStr.match(/\[STAGE:(MEDIUM|LARGE)\]/);
+    const stage: "MEDIUM" | "LARGE" = stageMatch
+      ? (stageMatch[1] as "MEDIUM" | "LARGE")
+      : (m.products?.product_name || "").includes("মাঝারি")
+      ? "MEDIUM"
+      : "LARGE";
+
+    unifiedSoldHarvests.push({
+      id: -Number(m.id),
+      batch_id: bId,
+      harvest_no: refNo,
+      pond_name: sanitizeFishPondName(batch.fish_ponds.pond_name),
+      species_name: batch.fish_species.species_name,
+      product_name: m.products?.product_name || `${batch.fish_species.species_name} (${batch.fish_ponds.pond_name})`,
+      harvest_type: batch.current_fish_count === 0 ? "FINAL" : "PARTIAL",
+      fish_count: fishCount,
+      total_weight_kg: parseFloat(totalWeightKg.toFixed(3)),
+      avg_weight_kg: avgWeightKg,
+      cost_per_kg: costPerKg,
+      cost_allocated: costAllocated,
+      date: m.date.toISOString().split("T")[0],
+      stage,
+      note: `বিক্রয় মেমো #${refNo} | বিক্রয় দর: ৳${Number(m.unit_price || 0)}`,
+      is_legacy_sale: true,
+    });
+  }
+
+  unifiedSoldHarvests.sort((a, b) => {
+    if (b.date !== a.date) return b.date.localeCompare(a.date);
+    return b.harvest_no.localeCompare(a.harvest_no);
+  });
+
+  // Aggregate sold fish counts & kg per batch (split by MEDIUM vs LARGE)
+  const soldByBatch = new Map<
+    number,
+    { medium: number; large: number; total: number; totalKg: number; totalCost: number }
+  >();
+  for (const h of unifiedSoldHarvests) {
+    const cur = soldByBatch.get(h.batch_id) || {
+      medium: 0,
+      large: 0,
+      total: 0,
+      totalKg: 0,
+      totalCost: 0,
+    };
+    if (h.stage === "MEDIUM") cur.medium += h.fish_count;
+    else cur.large += h.fish_count;
+    cur.total += h.fish_count;
+    cur.totalKg = parseFloat((cur.totalKg + h.total_weight_kg).toFixed(3));
+    cur.totalCost = parseFloat((cur.totalCost + h.cost_allocated).toFixed(2));
+    soldByBatch.set(h.batch_id, cur);
+  }
 
   let totalFingerlingsStocked = 0;
   let totalCurrentLiveFish = 0;
@@ -624,17 +949,164 @@ export async function getFishFarmingDashboardData() {
   let totalHarvestedCost = 0;
   let totalBatchExpenses = 0;
 
-  for (const b of batches) {
+  const enrichedBatches = batches.map((b) => {
+    const bId = Number(b.id);
+    const age = calculateAgeInMonthsAndDays(b.stocking_date, new Date());
+    const noteMeta = parseFishBatchNoteMetadata(b.note);
+    const stageMetrics =
+      batchMetricsById.get(bId) ||
+      computeThreeStageFishMetrics(
+        age.totalDays,
+        b.current_fish_count,
+        noteMeta.initWeightNum,
+        noteMeta.manualWeightNum,
+        fishStageConfig
+      );
+
+    const soldStats = soldByBatch.get(bId) || {
+      medium: 0,
+      large: 0,
+      total: 0,
+      totalKg: 0,
+      totalCost: 0,
+    };
+
+    const effectiveBiomassKg = stageMetrics.dynamic_biomass_kg;
+    const mortalityPercent =
+      b.fingerling_count > 0 ? (b.total_mortality_count / b.fingerling_count) * 100 : 0;
+
     totalFingerlingsStocked += b.fingerling_count;
     totalCurrentLiveFish += b.current_fish_count;
     totalMortality += b.total_mortality_count;
-    totalEstimatedBiomassKg += Number(b.estimated_biomass_kg);
-    totalHarvestedKg += Number(b.total_harvested_kg);
-    totalHarvestedCost += Number(b.total_harvested_cost);
+    totalEstimatedBiomassKg += effectiveBiomassKg;
+    totalHarvestedKg += soldStats.totalKg;
+    totalHarvestedCost += soldStats.totalCost;
     totalBatchExpenses +=
       Number(b.fingerling_total_cost) +
       Number(b.accumulated_feed_cost) +
       Number(b.accumulated_other_expenses);
+
+    return {
+      id: bId,
+      batch_no: b.batch_no,
+      pond_id: Number(b.pond_id),
+      pond_name: sanitizeFishPondName(b.fish_ponds.pond_name),
+      species_id: Number(b.species_id),
+      species_name: b.fish_species.species_name,
+      stocking_date: b.stocking_date.toISOString().split("T")[0],
+      fingerling_count: b.fingerling_count,
+      fingerling_unit_cost: Number(b.fingerling_unit_cost),
+      current_fish_count: b.current_fish_count,
+      pona_fish: stageMetrics.pona_fish,
+      medium_fish: stageMetrics.medium_fish,
+      large_fish: stageMetrics.large_fish,
+      sold_medium_fish: soldStats.medium,
+      sold_large_fish: soldStats.large,
+      sold_total_fish: soldStats.total,
+      sold_total_kg: soldStats.totalKg,
+      age_stage: stageMetrics.age_stage,
+      age_stage_label: stageMetrics.age_stage_label,
+      age_display: age.display,
+      age_total_days: age.totalDays,
+      mortality_count: b.total_mortality_count,
+      mortality_rate_percent: parseFloat(mortalityPercent.toFixed(1)),
+      latest_avg_weight_g: stageMetrics.avg_weight_g,
+      avg_weight_display: stageMetrics.avg_weight_display,
+      estimated_biomass_kg: effectiveBiomassKg,
+      harvested_count: soldStats.total,
+      harvested_kg: soldStats.totalKg,
+      status: b.status,
+      note: b.note,
+      clean_note: noteMeta.cleanNote,
+      init_weight_input: noteMeta.initWeightStr,
+      manual_weight_input: noteMeta.manualWeightStr,
+      total_cost:
+        Number(b.fingerling_total_cost) +
+        Number(b.accumulated_feed_cost) +
+        Number(b.accumulated_other_expenses),
+    };
+  });
+
+  // Group pond expenses from `expenses` table + fallback legacy `audit_logs`
+  const pondExpensesMap = new Map<
+    number,
+    Array<{
+      id: string;
+      date: string;
+      category: string;
+      batch_no: string;
+      amount: number;
+      payment_method: string;
+      details: string;
+      creator: string;
+    }>
+  >();
+
+  const recordedExpKeys = new Set<string>();
+  for (const exp of allPondExpenses) {
+    const rawDetails = exp.expense_details || "";
+    const pondTagMatch = rawDetails.match(/\[POND:(\d+)\]/);
+    const batchTagMatch = rawDetails.match(/\[BATCH:(\d+)\]/);
+    let pondId = pondTagMatch ? parseInt(pondTagMatch[1], 10) : 0;
+    const batchId = batchTagMatch ? parseInt(batchTagMatch[1], 10) : 0;
+    const linkedBatch = batchId ? batchById.get(batchId) : undefined;
+    if (!pondId && linkedBatch) pondId = Number(linkedBatch.pond_id);
+    if (!pondId) {
+      const matchedPond = ponds.find(
+        (p) => rawDetails.includes(p.pond_name) || rawDetails.includes(sanitizeFishPondName(p.pond_name))
+      );
+      if (matchedPond) pondId = Number(matchedPond.id);
+    }
+    if (!pondId) continue;
+
+    const cleanDetails = rawDetails
+      .replace(/\s*\[POND:\d+\]/g, "")
+      .replace(/\s*\[BATCH:\d+\]/g, "")
+      .trim();
+    const methodMatch = cleanDetails.match(/মাধ্যম:\s*([^|]+)/);
+    const batchNoMatch = cleanDetails.match(/ব্যাচ:\s*([^|]+)/);
+
+    const list = pondExpensesMap.get(pondId) || [];
+    list.push({
+      id: `EXP-${Number(exp.id)}`,
+      date: exp.date,
+      category: exp.expense_types?.type_name || "অন্যান্য খরচ",
+      batch_no: linkedBatch?.batch_no || (batchNoMatch ? batchNoMatch[1].trim() : "—"),
+      amount: Number(exp.expense_amount || 0),
+      payment_method: methodMatch ? methodMatch[1].trim() : "Cash",
+      details: cleanDetails,
+      creator: exp.users_expenses_user_idTousers?.name || "Admin",
+    });
+    pondExpensesMap.set(pondId, list);
+    recordedExpKeys.add(`${pondId}:${exp.date}:${Number(exp.expense_amount || 0)}:${exp.expense_types?.type_name || ""}`);
+  }
+
+  for (const log of batchExpenseAuditLogs) {
+    if (!log.entity_id || !log.new_values) continue;
+    try {
+      const parsed = typeof log.new_values === "string" ? JSON.parse(log.new_values) : (log.new_values as any);
+      if (!parsed?.expenseCategory || !parsed?.amount) continue;
+      const bId = parseInt(log.entity_id, 10);
+      const batch = batchById.get(bId);
+      if (!batch) continue;
+      const pondId = Number(batch.pond_id);
+      const logDate = log.created_at.toISOString().split("T")[0];
+      const key = `${pondId}:${logDate}:${Number(parsed.amount)}:${parsed.expenseCategory}`;
+      if (recordedExpKeys.has(key)) continue;
+
+      const list = pondExpensesMap.get(pondId) || [];
+      list.push({
+        id: `LOG-${Number(log.id)}`,
+        date: logDate,
+        category: String(parsed.expenseCategory),
+        batch_no: batch.batch_no,
+        amount: Number(parsed.amount),
+        payment_method: "Cash",
+        details: `পুকুর: ${sanitizeFishPondName(batch.fish_ponds.pond_name)} | ব্যাচ: ${batch.batch_no} (${batch.fish_species.species_name}) | খাত: ${parsed.expenseCategory}`,
+        creator: "Admin",
+      });
+      pondExpensesMap.set(pondId, list);
+    } catch {}
   }
 
   const mortalityRate =
@@ -654,52 +1126,37 @@ export async function getFishFarmingDashboardData() {
       total_harvested_cost: parseFloat(totalHarvestedCost.toFixed(2)),
       total_batch_expenses: parseFloat(totalBatchExpenses.toFixed(2)),
     },
-    ponds: ponds.map((p) => ({
-      id: Number(p.id),
-      pond_code: p.pond_code,
-      pond_name: sanitizeFishPondName(p.pond_name),
-      area_decimal: Number(p.area_decimal),
-      water_depth_feet: Number(p.water_depth_feet),
-      status: p.status,
-      active_batches_count: p.fish_batches.length,
-    })),
+    ponds: ponds.map((p) => {
+      const pId = Number(p.id);
+      const activeBatches = p.fish_batches.filter(
+        (b) => b.status === "ACTIVE" || b.status === "PARTIALLY_HARVESTED"
+      );
+      const totalOtherExp = p.fish_batches.reduce(
+        (sum, b) => sum + Number(b.accumulated_other_expenses || 0),
+        0
+      );
+      const expList = pondExpensesMap.get(pId) || [];
+      return {
+        id: pId,
+        pond_code: p.pond_code,
+        pond_name: sanitizeFishPondName(p.pond_name),
+        location: p.location || "",
+        area_decimal: Number(p.area_decimal),
+        water_depth_feet: Number(p.water_depth_feet),
+        status: p.status,
+        note: p.note || "",
+        active_batches_count: activeBatches.length,
+        total_other_expenses: parseFloat(totalOtherExp.toFixed(2)),
+        expenses_list: expList,
+      };
+    }),
     species: species.map((s) => ({
       id: Number(s.id),
       species_name: s.species_name,
       default_culture_days: s.default_culture_days,
     })),
-    batches: batches.map((b) => ({
-      id: Number(b.id),
-      batch_no: b.batch_no,
-      pond_name: sanitizeFishPondName(b.fish_ponds.pond_name),
-      species_name: b.fish_species.species_name,
-      stocking_date: b.stocking_date.toISOString().split("T")[0],
-      fingerling_count: b.fingerling_count,
-      current_fish_count: b.current_fish_count,
-      mortality_count: b.total_mortality_count,
-      latest_avg_weight_g: Number(b.latest_avg_weight_g),
-      estimated_biomass_kg: Number(b.estimated_biomass_kg),
-      harvested_kg: Number(b.total_harvested_kg),
-      status: b.status,
-      total_cost:
-        Number(b.fingerling_total_cost) +
-        Number(b.accumulated_feed_cost) +
-        Number(b.accumulated_other_expenses),
-    })),
-    recent_harvests: harvests.map((h) => ({
-      id: Number(h.id),
-      harvest_no: h.harvest_no,
-      pond_name: h.fish_batches.fish_ponds.pond_name,
-      species_name: h.fish_batches.fish_species.species_name,
-      product_name: h.products.product_name,
-      harvest_type: h.harvest_type,
-      fish_count: h.fish_count,
-      total_weight_kg: Number(h.total_weight_kg),
-      avg_weight_kg: Number(h.avg_weight_kg),
-      cost_per_kg: Number(h.cost_per_kg),
-      cost_allocated: Number(h.cost_allocated),
-      date: h.date.toISOString().split("T")[0],
-    })),
+    batches: enrichedBatches,
+    recent_harvests: unifiedSoldHarvests.slice(0, 100),
     saleable_fish_products: saleableFishProducts.map((p) => ({
       id: Number(p.id),
       product_name: p.product_name,
@@ -757,6 +1214,77 @@ export async function createPond(params: CreatePondParams) {
   });
 }
 
+export interface UpdatePondParams {
+  id: bigint | number;
+  pondCode: string;
+  pondName: string;
+  location?: string | null;
+  areaDecimal?: number;
+  waterDepthFeet?: number;
+  status?: string;
+  note?: string | null;
+  userId: bigint | number;
+}
+
+export async function updatePond(params: UpdatePondParams) {
+  const pondId = BigInt(params.id);
+  const normalizedCode = params.pondCode.trim().toUpperCase();
+  const normalizedName = params.pondName.trim();
+
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.fish_ponds.findUnique({ where: { id: pondId } });
+    if (!existing) {
+      throw new Error("পুকুর পাওয়া যায়নি (Pond not found)");
+    }
+
+    if (normalizedCode !== existing.pond_code) {
+      const dup = await tx.fish_ponds.findUnique({ where: { pond_code: normalizedCode } });
+      if (dup) {
+        throw new Error(`পুকুর কোড '${normalizedCode}' ইতিমধ্যে অন্য পুকুরে ব্যবহৃত হয়েছে`);
+      }
+    }
+
+    const updated = await tx.fish_ponds.update({
+      where: { id: pondId },
+      data: {
+        pond_code: normalizedCode,
+        pond_name: normalizedName,
+        location: params.location !== undefined ? params.location || null : existing.location,
+        area_decimal: new Prisma.Decimal(Number(params.areaDecimal ?? existing.area_decimal).toFixed(2)),
+        water_depth_feet: new Prisma.Decimal(Number(params.waterDepthFeet ?? existing.water_depth_feet).toFixed(2)),
+        status: params.status || existing.status,
+        note: params.note !== undefined ? params.note || null : existing.note,
+        updated_at: new Date(),
+      },
+    });
+
+    await logAudit(
+      {
+        userId: params.userId,
+        action: "UPDATE",
+        entityType: "FISH_POND",
+        entityId: String(pondId),
+        oldValues: {
+          pond_code: existing.pond_code,
+          pond_name: existing.pond_name,
+          area_decimal: Number(existing.area_decimal),
+          water_depth_feet: Number(existing.water_depth_feet),
+        },
+        newValues: {
+          pond_code: updated.pond_code,
+          pond_name: updated.pond_name,
+          area_decimal: Number(updated.area_decimal),
+          water_depth_feet: Number(updated.water_depth_feet),
+          status: updated.status,
+        },
+      },
+      tx
+    );
+
+    return updated;
+  });
+}
+
 export interface RecordBatchExpenseParams {
   batchId: bigint | number;
   amount: number;
@@ -771,16 +1299,22 @@ export async function recordBatchExpense(params: RecordBatchExpenseParams) {
   const bId = BigInt(params.batchId);
   const amt = Math.max(0, Number(params.amount || 0));
   const expDate = params.date || new Date();
+  const dateStr = expDate.toISOString().split("T")[0];
+  const categoryName = (params.expenseCategory || "পুকুর ও মাছ চাষ ব্যয়").trim();
 
   if (amt <= 0) {
     throw new Error("খরচের পরিমাণ ০-এর বেশি হতে হবে");
   }
 
   return prisma.$transaction(async (tx) => {
-    const batch = await tx.fish_batches.findUnique({ where: { id: bId } });
+    const batch = await tx.fish_batches.findUnique({
+      where: { id: bId },
+      include: { fish_ponds: true, fish_species: true },
+    });
     if (!batch) throw new Error("ব্যাচ পাওয়া যায়নি");
 
     const fishBu = await tx.business_units.findUnique({ where: { code: "FISH" } });
+    const pondDisplayName = sanitizeFishPondName(batch.fish_ponds.pond_name);
 
     // Update batch accumulated expenses
     const updatedBatch = await tx.fish_batches.update({
@@ -789,6 +1323,38 @@ export async function recordBatchExpense(params: RecordBatchExpenseParams) {
         accumulated_other_expenses: {
           increment: new Prisma.Decimal(amt.toFixed(2)),
         },
+      },
+    });
+
+    // Sync into main `expenses` table so it appears on খরচসমূহ page & Pond Quick View
+    let expenseType = await tx.expense_types.findFirst({
+      where: { type_name: categoryName },
+    });
+    if (!expenseType) {
+      expenseType = await tx.expense_types.create({
+        data: {
+          type_name: categoryName,
+          status: "active",
+          user_id: BigInt(params.userId),
+        },
+      });
+    }
+
+    const detailParts = [
+      `পুকুর: ${pondDisplayName}`,
+      `ব্যাচ: ${batch.batch_no} (${batch.fish_species.species_name})`,
+      `খাত: ${categoryName}`,
+      `মাধ্যম: ${params.paymentMethod || "Cash"}`,
+      params.note && params.note.trim() ? `বিবরণ: ${params.note.trim()}` : "",
+    ].filter(Boolean);
+
+    const createdExpense = await tx.expenses.create({
+      data: {
+        expense_type_id: expenseType.id,
+        expense_amount: new Prisma.Decimal(amt.toFixed(2)),
+        expense_details: `${detailParts.join(" | ")} [POND:${batch.pond_id}][BATCH:${batch.id}]`,
+        date: dateStr,
+        user_id: BigInt(params.userId),
       },
     });
 
@@ -803,8 +1369,10 @@ export async function recordBatchExpense(params: RecordBatchExpenseParams) {
             transactionType: "OUTFLOW",
             amount: amt,
             referenceType: "EXPENSE",
+            referenceId: createdExpense.id,
+            referenceNo: `EXP-${createdExpense.id}`,
             date: expDate,
-            note: `Fish Batch Expense (${params.expenseCategory}): ${params.note || ""}`,
+            note: `Fish Batch Expense (${categoryName}) - ${pondDisplayName} [${batch.batch_no}]: ${params.note || ""}`,
             userId: params.userId,
           },
           tx
@@ -819,8 +1387,10 @@ export async function recordBatchExpense(params: RecordBatchExpenseParams) {
         entityType: "FISH_BATCH",
         entityId: String(bId),
         newValues: {
-          expenseCategory: params.expenseCategory,
+          expenseId: Number(createdExpense.id),
+          expenseCategory: categoryName,
           amount: amt,
+          note: params.note || null,
           new_accumulated_other_expenses: Number(updatedBatch.accumulated_other_expenses),
         },
       },
@@ -830,6 +1400,7 @@ export async function recordBatchExpense(params: RecordBatchExpenseParams) {
     return {
       success: true,
       batchId: bId,
+      expenseId: Number(createdExpense.id),
       amount: amt,
       totalOtherExpenses: Number(updatedBatch.accumulated_other_expenses),
     };
