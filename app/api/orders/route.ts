@@ -117,7 +117,30 @@ export async function POST(req: NextRequest) {
         tx.brands.findFirst({ select: { id: true } }),
       ]);
 
-      const brandId = firstBrand?.id || BigInt(1);
+      let brandId = firstBrand?.id;
+      if (!brandId) {
+        const createdBrand = await tx.brands.create({
+          data: { name: "General", status: "active", user_id: BigInt(userId) },
+          select: { id: true },
+        });
+        brandId = createdBrand.id;
+      }
+
+      if (allCategories.length === 0) {
+        const createdCat = await tx.categories.create({
+          data: { category_name: "General", status: "active", user_id: BigInt(userId) },
+          select: { id: true, category_name: true },
+        });
+        allCategories.push(createdCat);
+      }
+
+      if (allUnits.length === 0) {
+        const createdUnit = await tx.units.create({
+          data: { unit_name: "পিস (Piece)", status: "active", user_id: BigInt(userId) },
+          select: { id: true, unit_name: true },
+        });
+        allUnits.push(createdUnit);
+      }
 
       const resolveCategoryId = (type: "EGG" | "CHICKEN" | "FISH") => {
         const match = allCategories.find((c) => {
@@ -126,19 +149,20 @@ export async function POST(req: NextRequest) {
           if (type === "FISH") return n.includes("fish") || n.includes("মাছ") || n.includes("aqua");
           return n.includes("chick") || n.includes("poultry") || n.includes("মুরগি");
         });
-        return match?.id || allCategories[0]?.id || BigInt(1);
+        return match?.id || allCategories[0].id;
       };
 
       const resolveUnitId = (unitLabel: string) => {
         const u = (unitLabel || "").toLowerCase();
         const match = allUnits.find((x) => {
           const n = (x.unit_name || "").toLowerCase();
-          if (u === "kg" || u === "কেজি" || u === "gram" || u === "গ্রাম") return n.includes("kg");
-          if (u === "tray" || u === "khacha" || u === "খাঁচা") return n.includes("tray");
-          if (u === "dozen" || u === "dorjon" || u === "ডজন") return n.includes("dozen");
-          return n.includes("piece") || n.includes("pcs");
+          if (u === "kg" || u === "কেজি" || u === "gram" || u === "গ্রাম") return n.includes("kg") || n.includes("কেজি");
+          if (u === "tray" || u === "khacha" || u === "খাঁচা") return n.includes("tray") || n.includes("খাঁচা") || n.includes("ট্রে");
+          if (u === "dozen" || u === "dorjon" || u === "ডজন") return n.includes("dozen") || n.includes("ডজন");
+          if (u === "hali" || u === "হালি") return n.includes("hali") || n.includes("হালি");
+          return n.includes("piece") || n.includes("pcs") || n.includes("পিস");
         });
-        return match?.id || allUnits[0]?.id || BigInt(1);
+        return match?.id || allUnits[0].id;
       };
 
       // Track items whose farm stock was already deducted via stock_source

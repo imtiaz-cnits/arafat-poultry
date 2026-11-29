@@ -230,19 +230,28 @@ function SalesPortalContent() {
           ? eggsJson.data.grade_products
           : [];
         const largeProd =
+          gProds.find((p) => p.surface_finish === "EGG_GRADE:LARGE") ||
           gProds.find(
             (p) =>
               p.product_name.toLowerCase().includes("large") ||
               p.product_name.toLowerCase().includes("grade a") ||
-              p.product_name.includes("বড়")
-          ) || gProds[0];
+              p.product_name.includes("বড়") ||
+              p.product_name.includes("বড়") ||
+              p.product_name.includes("গ্রেড-এ")
+          ) ||
+          gProds[0];
         const smallProd =
+          gProds.find((p) => p.id !== largeProd?.id && p.surface_finish === "EGG_GRADE:SMALL") ||
           gProds.find(
             (p) =>
-              p.product_name.toLowerCase().includes("medium") ||
-              p.product_name.toLowerCase().includes("grade b") ||
-              p.product_name.includes("ছোট")
-          ) || gProds[1];
+              p.id !== largeProd?.id &&
+              (p.product_name.toLowerCase().includes("medium") ||
+                p.product_name.toLowerCase().includes("small") ||
+                p.product_name.toLowerCase().includes("grade b") ||
+                p.product_name.includes("ছোট") ||
+                p.product_name.includes("গ্রেড-বি"))
+          ) ||
+          gProds.find((p) => p.id !== largeProd?.id);
 
         setEggBasePrices({
           large: Number(largeProd?.sell_price || 12),

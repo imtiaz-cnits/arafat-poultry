@@ -322,33 +322,33 @@ export default function EggProductionPage() {
         : gradeBProd);
 
     const gradesPayload: any[] = [];
-    if (parseInt(gradeAQuantity) > 0 && gradeAProd) {
+    if (parseInt(gradeAQuantity) > 0) {
       gradesPayload.push({
-        product_id: gradeAProd.id,
-        grade_name: "Grade A",
+        product_id: gradeAProd?.id || null,
+        grade_name: "Grade A (Large)",
         quantity_pieces: parseInt(gradeAQuantity),
         tray_capacity: trayCapacity,
       });
     }
-    if (parseInt(gradeBQuantity) > 0 && gradeBProd) {
+    if (parseInt(gradeBQuantity) > 0) {
       gradesPayload.push({
-        product_id: gradeBProd.id,
-        grade_name: "Grade B",
+        product_id: gradeBProd?.id || null,
+        grade_name: "Grade B (Medium)",
         quantity_pieces: parseInt(gradeBQuantity),
         tray_capacity: trayCapacity,
       });
     }
-    if (parseInt(gradeCQuantity) > 0 && gradeCProd) {
+    if (parseInt(gradeCQuantity) > 0) {
       gradesPayload.push({
-        product_id: gradeCProd.id,
+        product_id: gradeCProd?.id || null,
         grade_name: "Grade C",
         quantity_pieces: parseInt(gradeCQuantity),
         tray_capacity: trayCapacity,
       });
     }
 
-    if (gradesPayload.length === 0) {
-      toast.error("গ্রেড পণ্য ডাটাবেজে কনফিগার করা নেই। অনুগ্রহ করে প্রোডাক্ট তালিকায় গ্রেড এ/বি/সি নিশ্চিত করুন।", "সতর্কতা");
+    if (computedAccepted > 0 && gradesPayload.length === 0) {
+      toast.error("ন্যূনতম একটি গ্রেডের জন্য ডিম বণ্টন করুন।", "সতর্কতা");
       return;
     }
 

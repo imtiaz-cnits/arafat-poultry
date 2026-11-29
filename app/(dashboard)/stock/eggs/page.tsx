@@ -51,6 +51,8 @@ interface EggStockData {
   grade_products: Array<{
     id: number;
     product_name: string;
+    surface_finish?: string | null;
+    grade?: string | null;
     pieces: number;
     trays: number;
     sell_price: number;
@@ -238,7 +240,13 @@ export default function StockEggsPage() {
     const grpA = col.grades?.find((g) => g.grade_name.toLowerCase().includes("grade a"));
     const grpB = col.grades?.find((g) => g.grade_name.toLowerCase().includes("grade b"));
     
-    const matchingFlock = data?.flocks?.find((f) => f.shed_name === col.flock_name || f.flock_code === col.flock_name);
+    const matchingFlock = data?.flocks?.find(
+      (f) =>
+        f.shed_name === col.flock_name ||
+        f.flock_code === col.flock_name ||
+        col.flock_name.includes(f.flock_code) ||
+        col.flock_name.includes(f.shed_name)
+    );
     if (matchingFlock) {
       setSelectedFlockId(String(matchingFlock.id));
     }
@@ -327,27 +335,36 @@ export default function StockEggsPage() {
     }
   };
 
-  // Total egg breakdown & smart product matching
-  const largeEggProduct = data?.grade_products?.find(
-    (p) =>
-      p.product_name.toLowerCase().includes("large") ||
-      p.product_name.toLowerCase().includes("grade a") ||
-      p.product_name.includes("বড়") ||
-      p.product_name.includes("লাল ডিম") ||
-      p.product_name.includes("গ্রেড-এ") ||
-      p.product_name.includes("গ্রেড এ")
-  ) || data?.grade_products?.[0];
+  // Total egg breakdown & smart product matching (never aliases Small to Large)
+  const largeEggProduct =
+    data?.grade_products?.find((p) => p.surface_finish === "EGG_GRADE:LARGE") ||
+    data?.grade_products?.find(
+      (p) =>
+        p.product_name.toLowerCase().includes("large") ||
+        p.product_name.toLowerCase().includes("grade a") ||
+        p.product_name.includes("বড়") ||
+        p.product_name.includes("বড়") ||
+        p.product_name.includes("লাল ডিম") ||
+        p.product_name.includes("গ্রেড-এ") ||
+        p.product_name.includes("গ্রেড এ")
+    );
 
-  const smallEggProduct = data?.grade_products?.find(
-    (p) =>
-      p.product_name.toLowerCase().includes("medium") ||
-      p.product_name.toLowerCase().includes("grade b") ||
-      p.product_name.includes("ছোট") ||
-      p.product_name.includes("সাদা ডিম") ||
-      p.product_name.includes("গ্রেড-বি") ||
-      p.product_name.includes("গ্রেড বি") ||
-      p.product_name.includes("হাঁসের ডিম")
-  ) || (data?.grade_products && data.grade_products.length > 1 ? data.grade_products.find((p) => p.id !== largeEggProduct?.id) || data.grade_products[1] : largeEggProduct);
+  const smallEggProduct =
+    data?.grade_products?.find(
+      (p) => p.id !== largeEggProduct?.id && p.surface_finish === "EGG_GRADE:SMALL"
+    ) ||
+    data?.grade_products?.find(
+      (p) =>
+        p.id !== largeEggProduct?.id &&
+        (p.product_name.toLowerCase().includes("medium") ||
+          p.product_name.toLowerCase().includes("small") ||
+          p.product_name.toLowerCase().includes("grade b") ||
+          p.product_name.includes("ছোট") ||
+          p.product_name.includes("সাদা ডিম") ||
+          p.product_name.includes("গ্রেড-বি") ||
+          p.product_name.includes("গ্রেড বি") ||
+          p.product_name.includes("হাঁসের ডিম"))
+    );
 
   const totalLargeEggs = largeEggProduct?.pieces || 0;
   const totalSmallEggs = smallEggProduct?.pieces || 0;
@@ -400,36 +417,20 @@ export default function StockEggsPage() {
     try {
       setSubmitting(true);
       const gradesPayload: any[] = [];
-      const pLarge = largeEggProduct || data?.grade_products?.[0];
-      const pSmall =
-        smallEggProduct ||
-        (data?.grade_products && data.grade_products.length > 1
-          ? data.grade_products.find((p) => p.id !== pLarge?.id) || data.grade_products[1]
-          : pLarge);
 
-      if (pLarge && lrg > 0) {
+      if (lrg > 0) {
         gradesPayload.push({
-          product_id: pLarge.id,
+          product_id: largeEggProduct?.id || null,
           grade_name: "Grade A (Large)",
           quantity_pieces: lrg,
           tray_capacity: 30,
         });
       }
-      if (pSmall && sml > 0) {
+      if (sml > 0) {
         gradesPayload.push({
-          product_id: pSmall.id,
+          product_id: smallEggProduct?.id || null,
           grade_name: "Grade B (Medium)",
           quantity_pieces: sml,
-          tray_capacity: 30,
-        });
-      }
-
-      // Safety fallback: ensure at least one grade allocation if accepted eggs > 0
-      if (gradesPayload.length === 0 && tot - brk > 0 && pLarge) {
-        gradesPayload.push({
-          product_id: pLarge.id,
-          grade_name: "Grade A (Standard)",
-          quantity_pieces: tot - brk,
           tray_capacity: 30,
         });
       }
@@ -440,6 +441,8 @@ export default function StockEggsPage() {
         flock_id: Number(selectedFlockId),
         total_collected: tot,
         rejected_breakage: brk,
+        large_count: lrg,
+        small_count: sml,
         allocated_expenses: 0,
         grades: gradesPayload,
         date: collectionDate,
@@ -460,6 +463,7 @@ export default function StockEggsPage() {
         toast.success(editingCollection ? "ডিম সংগ্রহের তথ্য সফলভাবে আপডেট করা হয়েছে!" : "দৈনিক ডিম সংগ্রহ ও স্টক সফলভাবে সংরক্ষিত হয়েছে!", "সফল");
         setIsModalOpen(false);
         setEditingCollection(null);
+        setCurrentPage(1);
         loadData();
       } else {
         toast.error(json.message || "সংরক্ষণ করতে ব্যর্থ হয়েছে", "ত্রুটি");
@@ -496,16 +500,7 @@ export default function StockEggsPage() {
         </div>
 
         <button
-          onClick={() => {
-            setEditingCollection(null);
-            setTotalCollected("1500");
-            setLargeCount("1000");
-            setSmallCount("470");
-            setBrokenCount("30");
-            setCollectionDate(new Date().toISOString().split("T")[0]);
-            setCollectionNote("");
-            setIsModalOpen(true);
-          }}
+          onClick={handleOpenCreateCollection}
           className="h-[38px] px-3.5 rounded-xl bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] hover:from-[#0f3d21] hover:to-[#14532d] text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />

@@ -31,6 +31,50 @@ export async function GET(req: NextRequest) {
   }
 }
 
+function normalizeIncomingGrades(body: any) {
+  const rawGrades = Array.isArray(body?.grades) ? body.grades : [];
+  const normalized = rawGrades
+    .map((g: any) => ({
+      productId: g?.product_id ? Number(g.product_id) : null,
+      gradeName: String(g?.grade_name || "Grade A (Large)").trim(),
+      quantityPieces: Math.max(0, Math.floor(Number(g?.quantity_pieces || 0))),
+      trayCapacity: Number(g?.tray_capacity || 30),
+    }))
+    .filter((g: any) => g.quantityPieces > 0);
+
+  if (normalized.length > 0) {
+    return normalized;
+  }
+
+  // Fallback shorthand: support large_count / small_count directly from collection form
+  const largeCount = Math.max(0, Math.floor(Number(body?.large_count || 0)));
+  const smallCount = Math.max(0, Math.floor(Number(body?.small_count || 0)));
+  const shorthand: Array<{
+    productId: number | null;
+    gradeName: string;
+    quantityPieces: number;
+    trayCapacity: number;
+  }> = [];
+
+  if (largeCount > 0) {
+    shorthand.push({
+      productId: null,
+      gradeName: "Grade A (Large)",
+      quantityPieces: largeCount,
+      trayCapacity: 30,
+    });
+  }
+  if (smallCount > 0) {
+    shorthand.push({
+      productId: null,
+      gradeName: "Grade B (Medium)",
+      quantityPieces: smallCount,
+      trayCapacity: 30,
+    });
+  }
+  return shorthand;
+}
+
 export async function POST(req: NextRequest) {
   try {
     const authResult = await requireAuth(req);
@@ -44,19 +88,24 @@ export async function POST(req: NextRequest) {
       total_collected,
       rejected_breakage,
       allocated_expenses,
-      grades,
       date,
       note,
     } = body;
 
-    if (!flock_id || !total_collected || Number(total_collected) <= 0) {
+    const totalNum = Math.floor(Number(total_collected || 0));
+    const rejectedNum = Math.floor(Number(rejected_breakage || 0));
+    const acceptedNum = Math.max(0, totalNum - rejectedNum);
+
+    if (!flock_id || !total_collected || totalNum <= 0) {
       return NextResponse.json(
         { status: "fail", message: "ফ্লক এবং সংগৃহীত ডিমের সংখ্যা আবশ্যক" },
         { status: 400 }
       );
     }
 
-    if (!grades || !Array.isArray(grades) || grades.length === 0) {
+    const resolvedGrades = normalizeIncomingGrades(body);
+
+    if (acceptedNum > 0 && resolvedGrades.length === 0) {
       return NextResponse.json(
         { status: "fail", message: "ন্যূনতম একটি গ্রেডের জন্য ডিম বণ্টন করুন" },
         { status: 400 }
@@ -65,15 +114,10 @@ export async function POST(req: NextRequest) {
 
     const result = await recordEggCollection({
       flockId: flock_id,
-      totalCollected: Number(total_collected),
-      rejectedBreakage: Number(rejected_breakage || 0),
+      totalCollected: totalNum,
+      rejectedBreakage: rejectedNum,
       allocatedExpenses: Number(allocated_expenses || 0),
-      grades: grades.map((g: any) => ({
-        productId: g.product_id,
-        gradeName: g.grade_name,
-        quantityPieces: Number(g.quantity_pieces || 0),
-        trayCapacity: Number(g.tray_capacity || 30),
-      })),
+      grades: resolvedGrades,
       date: date ? new Date(date) : new Date(),
       note,
       userId: authResult.user.id,
@@ -117,10 +161,13 @@ export async function PUT(req: NextRequest) {
       total_collected,
       rejected_breakage,
       allocated_expenses,
-      grades,
       date,
       note,
     } = body;
+
+    const totalNum = Math.floor(Number(total_collected || 0));
+    const rejectedNum = Math.floor(Number(rejected_breakage || 0));
+    const acceptedNum = Math.max(0, totalNum - rejectedNum);
 
     if (!id) {
       return NextResponse.json(
@@ -129,14 +176,16 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    if (!flock_id || !total_collected || Number(total_collected) <= 0) {
+    if (!flock_id || !total_collected || totalNum <= 0) {
       return NextResponse.json(
         { status: "fail", message: "ফ্লক এবং সংগৃহীত ডিমের সংখ্যা আবশ্যক" },
         { status: 400 }
       );
     }
 
-    if (!grades || !Array.isArray(grades) || grades.length === 0) {
+    const resolvedGrades = normalizeIncomingGrades(body);
+
+    if (acceptedNum > 0 && resolvedGrades.length === 0) {
       return NextResponse.json(
         { status: "fail", message: "ন্যূনতম একটি গ্রেডের জন্য ডিম বণ্টন করুন" },
         { status: 400 }
@@ -149,15 +198,10 @@ export async function PUT(req: NextRequest) {
     // 2. Re-record updated egg collection
     const result = await recordEggCollection({
       flockId: flock_id,
-      totalCollected: Number(total_collected),
-      rejectedBreakage: Number(rejected_breakage || 0),
+      totalCollected: totalNum,
+      rejectedBreakage: rejectedNum,
       allocatedExpenses: Number(allocated_expenses || 0),
-      grades: grades.map((g: any) => ({
-        productId: g.product_id,
-        gradeName: g.grade_name,
-        quantityPieces: Number(g.quantity_pieces || 0),
-        trayCapacity: Number(g.tray_capacity || 30),
-      })),
+      grades: resolvedGrades,
       date: date ? new Date(date) : new Date(),
       note: note ? `${note} (সম্পাদিত)` : "সম্পাদিত ডিম সংগ্রহ",
       userId: authResult.user.id,

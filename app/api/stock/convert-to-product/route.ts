@@ -113,18 +113,67 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // 2. Determine target Category & Unit
-      let targetCategoryId: bigint = BigInt(2); // Egg
-      if (type === "CHICKEN") targetCategoryId = BigInt(4);
-      else if (type === "FISH") targetCategoryId = BigInt(3);
+      // 2. Determine target Category, Unit & Brand safely (never rely on hardcoded FK IDs)
+      const [allCategories, allUnits, firstBrand] = await Promise.all([
+        tx.categories.findMany({ select: { id: true, category_name: true } }),
+        tx.units.findMany({ select: { id: true, unit_name: true } }),
+        tx.brands.findFirst({ select: { id: true } }),
+      ]);
 
-      let targetUnitId: bigint = BigInt(3); // Pcs
-      if (unit === "Kg" || unit === "Gram") targetUnitId = BigInt(2);
-      else if (unit === "Hali") targetUnitId = BigInt(4);
-      else if (unit === "Khacha" || unit === "Tray") targetUnitId = BigInt(5);
+      let brandId = firstBrand?.id;
+      if (!brandId) {
+        const createdBrand = await tx.brands.create({
+          data: { name: "General", status: "active", user_id: userId },
+          select: { id: true },
+        });
+        brandId = createdBrand.id;
+      }
 
-      const firstBrand = await tx.brands.findFirst();
-      const brandId = firstBrand ? firstBrand.id : BigInt(1);
+      const matchedCat = allCategories.find((c) => {
+        const n = (c.category_name || "").toLowerCase();
+        if (type === "CHICKEN") return n.includes("chick") || n.includes("poultry") || n.includes("মুরগি");
+        if (type === "FISH") return n.includes("fish") || n.includes("মাছ") || n.includes("aqua");
+        return n.includes("egg") || n.includes("ডিম");
+      });
+      let targetCategoryId = matchedCat?.id || allCategories[0]?.id;
+      if (!targetCategoryId) {
+        const catName =
+          type === "CHICKEN"
+            ? "মুরগি ও বাচ্চা (Poultry)"
+            : type === "FISH"
+            ? "মাছ (Fisheries)"
+            : "ডিম (Poultry Eggs)";
+        const createdCat = await tx.categories.create({
+          data: { category_name: catName, status: "active", user_id: userId },
+          select: { id: true },
+        });
+        targetCategoryId = createdCat.id;
+      }
+
+      const unitLower = String(unit || "Pcs").toLowerCase();
+      const matchedUnit = allUnits.find((u) => {
+        const n = (u.unit_name || "").toLowerCase();
+        if (unitLower === "kg" || unitLower === "gram") return n.includes("kg") || n.includes("কেজি");
+        if (unitLower === "hali") return n.includes("hali") || n.includes("হালি");
+        if (unitLower === "khacha" || unitLower === "tray") return n.includes("tray") || n.includes("খাঁচা") || n.includes("ট্রে");
+        return n.includes("piece") || n.includes("pcs") || n.includes("পিস");
+      });
+      let targetUnitId = matchedUnit?.id || allUnits[0]?.id;
+      if (!targetUnitId) {
+        const unitLabel =
+          unitLower === "kg" || unitLower === "gram"
+            ? "কেজি (Kg)"
+            : unitLower === "hali"
+            ? "হালি (Hali)"
+            : unitLower === "khacha" || unitLower === "tray"
+            ? "খাঁচা / ট্রে (Tray)"
+            : "পিস (Piece)";
+        const createdUnit = await tx.units.create({
+          data: { unit_name: unitLabel, status: "active", user_id: userId },
+          select: { id: true },
+        });
+        targetUnitId = createdUnit.id;
+      }
 
       // Quantity to add to commercial product (if Gram, convert to Kg)
       const addedCommercialQty = unit === "Gram" ? qtyNum / 1000 : qtyNum;
