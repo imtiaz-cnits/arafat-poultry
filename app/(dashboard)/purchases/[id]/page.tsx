@@ -40,6 +40,7 @@ interface PurchaseData {
     company: string;
     mobile: string;
     address?: string | null;
+    payable_amount?: number;
   } | null;
   details: PurchaseDetail[];
 }
@@ -156,7 +157,10 @@ export default function PurchaseBillPage({
   const netAmount = purchase.grand_subtotal + purchase.delivery_charge;
   const paidAmount = purchase.paid_amount;
   const todayDue = purchase.due_amount;
-  const totalPayable = purchase.purchase_payable_amount;
+  const totalPayable =
+    purchase.supplier?.payable_amount !== undefined
+      ? purchase.supplier.payable_amount
+      : purchase.purchase_payable_amount;
 
   if (loading && !purchase) {
 

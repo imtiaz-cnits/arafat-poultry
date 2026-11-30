@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
 import { useToast } from "@/components/ui/toast";
-import { Pagination, DeleteConfirmModal, CustomSelect, TableSkeleton, CardSkeleton , PageSkeleton } from "@/components/ui";
+import { Pagination, DeleteConfirmModal, CustomSelect, CustomDatePicker, TableSkeleton, CardSkeleton , PageSkeleton } from "@/components/ui";
 
 interface Customer {
   id: number;
@@ -104,13 +104,15 @@ export default function CustomersPage() {
   };
 
   const handleOpenCollect = (c: Customer) => {
+    const now = new Date();
+    const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     setCollectCustomer(c);
     setCollectionData({
       paid_amount: c.previous_due_amount > 0 ? String(c.previous_due_amount) : "",
       discount_amount: "0",
       payment_method: "Cash",
       transaction_id: "",
-      due_collection_date: new Date().toISOString().split("T")[0],
+      due_collection_date: todayLocal,
       note: `Due collection from ${c.customer_name}`,
     });
     setCollectError(null);
@@ -391,19 +393,17 @@ export default function CustomersPage() {
                     </td>
                     <td className="text-center p-[10px]">
                       <div className="flex items-center justify-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenCollect(c)}
-                          className={`h-7 px-2.5 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1 transition-all cursor-pointer shadow-xs ${
-                            c.previous_due_amount > 0
-                              ? "bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] hover:from-[#0f3d21] hover:to-[#14532d] text-white"
-                              : "border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 hover:text-emerald-700"
-                          }`}
-                          title="বকেয়া আদায় (Collect Due)"
-                        >
-                          <Wallet className="w-3.5 h-3.5" />
-                          <span className="whitespace-nowrap">বকেয়া</span>
-                        </button>
+                        {c.previous_due_amount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCollect(c)}
+                            className="h-7 px-2.5 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1 transition-all cursor-pointer shadow-xs bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] hover:from-[#0f3d21] hover:to-[#14532d] text-white"
+                            title="বকেয়া আদায় (Collect Due)"
+                          >
+                            <Wallet className="w-3.5 h-3.5" />
+                            <span className="whitespace-nowrap">বকেয়া</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleOpenEdit(c)}
@@ -502,19 +502,17 @@ export default function CustomersPage() {
                 )}
               </div>
 
-              <div className="pt-1 grid grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleOpenCollect(c)}
-                  className={`h-[32px] w-full text-center px-1 rounded-lg font-bold text-xs flex items-center justify-center gap-1 cursor-pointer shadow-xs ${
-                    c.previous_due_amount > 0
-                      ? "bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] hover:from-[#0f3d21] hover:to-[#14532d] text-white"
-                      : "border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
-                  }`}
-                >
-                  <Wallet className="w-3.5 h-3.5" />
-                  <span>বকেয়া</span>
-                </button>
+              <div className={`pt-1 grid ${c.previous_due_amount > 0 ? "grid-cols-3" : "grid-cols-2"} gap-1.5`}>
+                {c.previous_due_amount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCollect(c)}
+                    className="h-[32px] w-full text-center px-1 rounded-lg font-bold text-xs flex items-center justify-center gap-1 cursor-pointer shadow-xs bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] hover:from-[#0f3d21] hover:to-[#14532d] text-white"
+                  >
+                    <Wallet className="w-3.5 h-3.5" />
+                    <span>বকেয়া</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleOpenEdit(c)}
@@ -708,7 +706,7 @@ export default function CustomersPage() {
             </div>
 
             <form onSubmit={handleSubmitCollection} className="flex flex-col flex-1 min-h-0 overflow-hidden">
-              <div className="p-5 space-y-3.5 flex-1 min-h-0 overflow-y-auto">
+              <div className="p-5 space-y-3.5 flex-1 min-h-0 overflow-y-auto custom-scrollbar">
                 {collectError && (
                   <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 text-red-600 text-xs rounded-xl font-medium">
                     {collectError}
@@ -789,13 +787,13 @@ export default function CustomersPage() {
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
                     আদায়ের তারিখ
                   </label>
-                  <input
-                    type="date"
+                  <CustomDatePicker
                     value={collectionData.due_collection_date}
-                    onChange={(e) =>
-                      setCollectionData({ ...collectionData, due_collection_date: e.target.value })
+                    onChange={(val) =>
+                      setCollectionData({ ...collectionData, due_collection_date: val })
                     }
-                    className="w-full h-[42px] px-3 text-xs bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] rounded-xl text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    placement="auto"
+                    placeholder="আদায়ের তারিখ নির্বাচন করুন"
                   />
                 </div>
 

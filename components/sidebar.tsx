@@ -361,17 +361,19 @@ export function Sidebar({
 
       {/* Main Sidebar Container */}
       <aside
-        className={`fixed top-0 bottom-0 left-0 z-50 bg-gradient-to-b from-[#14532d] via-[#166534] to-[#0f3d20] text-white flex flex-col transition-all duration-300 ease-in-out border-r border-white/10 shadow-2xl select-none ${isCollapsed
-          ? "w-[70px] -translate-x-full lg:translate-x-0"
+        className={`fixed top-0 bottom-0 left-0 z-50 bg-gradient-to-b from-[#14532d] via-[#166534] to-[#0f3d20] text-white flex flex-col transition-all duration-300 ease-in-out border-r border-white/10 shadow-2xl select-none overflow-x-hidden ${isCollapsed
+          ? "w-[70px] -translate-x-full invisible pointer-events-none lg:visible lg:pointer-events-auto lg:translate-x-0"
           : "w-[195px] " +
-          (isOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0")
+          (isOpen
+            ? "translate-x-0 visible pointer-events-auto"
+            : "-translate-x-full invisible pointer-events-none lg:visible lg:pointer-events-auto lg:translate-x-0")
           }`}
       >
         {/* Brand Header */}
-        <div className="h-[60px] px-3 flex items-center justify-between border-b border-white/10 shrink-0">
+        <div className="h-[60px] px-3 flex items-center justify-between gap-1 border-b border-white/10 shrink-0 overflow-hidden">
           <Link
             href="/dashboard"
-            className={`flex items-center gap-2 ${isCollapsed ? "justify-center w-full" : ""
+            className={`flex items-center gap-2 min-w-0 flex-1 overflow-hidden ${isCollapsed ? "justify-center w-full" : ""
               }`}
           >
             <div className="w-8 h-8 rounded-lg bg-white/10 backdrop-blur-md flex items-center justify-center shrink-0 shadow-xs overflow-hidden">
@@ -395,10 +397,10 @@ export function Sidebar({
               </div>
             )}
           </Link>
-          {!isCollapsed && (
+          {!isCollapsed && isOpen && (
             <button
               onClick={onClose}
-              className="lg:hidden w-7 h-7 rounded-lg bg-red-600 hover:bg-red-700 text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors shadow-xs ml-1"
+              className="lg:hidden w-7 h-7 rounded-lg bg-red-600 hover:bg-red-700 text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors shadow-xs"
               title="মেনু বন্ধ করুন"
             >
               <X className="w-4 h-4 text-white stroke-[2.5]" />

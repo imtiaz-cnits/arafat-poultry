@@ -354,6 +354,18 @@ export default function FishFarmingPage() {
   const [mortalityDate, setMortalityDate] = useState<string>(new Date().toISOString().split("T")[0]);
 
   // Expense Form State
+  const DEFAULT_FISH_EXPENSE_TYPES = [
+    "চুন ও পুকুর পরিচর্যা",
+    "ওষুধ ও রাসায়নিক",
+    "বিদ্যুৎ ও জ্বালানি",
+    "শ্রমিক মজুরি",
+    "পুকুর ইজারা/ভাড়া",
+    "অন্যান্য বিবিধ ব্যয়",
+  ];
+  const [expenseTypesList, setExpenseTypesList] = useState<string[]>(DEFAULT_FISH_EXPENSE_TYPES);
+  const [isExpenseTypeModalOpen, setIsExpenseTypeModalOpen] = useState(false);
+  const [newExpenseTypeName, setNewExpenseTypeName] = useState("");
+  const [savingExpenseType, setSavingExpenseType] = useState(false);
   const [expenseBatchId, setExpenseBatchId] = useState<number | "">("");
   const [expenseAmount, setExpenseAmount] = useState<string>("1500");
   const [expenseCategory, setExpenseCategory] = useState<string>("চুন ও পুকুর পরিচর্যা");
@@ -413,8 +425,57 @@ export default function FishFarmingPage() {
     }
   };
 
+  const fetchExpenseTypes = async () => {
+    try {
+      const res = await fetch("/api/expense-types");
+      const json = await res.json();
+      if (res.ok && json.status === "success" && Array.isArray(json.data)) {
+        const dbNames = json.data
+          .map((t: any) => String(t.type_name || "").trim())
+          .filter(Boolean);
+        const merged = Array.from(new Set([...dbNames, ...DEFAULT_FISH_EXPENSE_TYPES]));
+        setExpenseTypesList(merged);
+      }
+    } catch {}
+  };
+
+  const handleCreateExpenseType = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newExpenseTypeName.trim();
+    if (!trimmed) {
+      toast.error("খরচের খাতের নাম লিখুন", "সতর্কতা");
+      return;
+    }
+    try {
+      setSavingExpenseType(true);
+      const res = await fetch("/api/expense-types", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type_name: trimmed, status: "active" }),
+      });
+      const json = await res.json();
+      if (res.ok && json.status === "success") {
+        const createdName = json.data?.type_name || trimmed;
+        setExpenseTypesList((prev) =>
+          prev.includes(createdName) ? prev : [createdName, ...prev]
+        );
+        setExpenseCategory(createdName);
+        setNewExpenseTypeName("");
+        setIsExpenseTypeModalOpen(false);
+        toast.success(`"${createdName}" খরচের খাত সফলভাবে যুক্ত হয়েছে!`, "সফল");
+      } else {
+        toast.error(json.message || "খরচের খাত যুক্ত করা যায়নি", "ব্যর্থ");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } finally {
+      setSavingExpenseType(false);
+    }
+  };
+
   useEffect(() => {
     fetchData();
+    fetchExpenseTypes();
   }, []);
 
   const handleQuickHarvest = (b: FishBatch) => {
@@ -2213,18 +2274,27 @@ export default function FishFarmingPage() {
                 <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">
                   খরচের খাত <span className="text-red-500">*</span>
                 </label>
-                <CustomSelect
-                  options={[
-                    "চুন ও পুকুর পরিচর্যা",
-                    "ওষুধ ও রাসায়নিক",
-                    "বিদ্যুৎ ও জ্বালানি",
-                    "শ্রমিক মজুরি",
-                    "পুকুর ইজারা/ভাড়া",
-                    "অন্যান্য বিবিধ ব্যয়",
-                  ]}
-                  value={expenseCategory}
-                  onChange={(v) => setExpenseCategory(String(v))}
-                />
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <CustomSelect
+                      options={expenseTypesList}
+                      value={expenseCategory}
+                      onChange={(v) => setExpenseCategory(String(v))}
+                      placeholder="-- খরচের খাত নির্বাচন করুন --"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewExpenseTypeName("");
+                      setIsExpenseTypeModalOpen(true);
+                    }}
+                    title="নতুন খরচের খাত তৈরি করুন"
+                    className="w-[42px] h-[42px] shrink-0 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white flex items-center justify-center shadow-xs transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               <div>
@@ -2296,6 +2366,65 @@ export default function FishFarmingPage() {
                 >
                   {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   খরচ সংরক্ষণ করুন
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* QUICK CREATE EXPENSE TYPE MODAL */}
+      {isExpenseTypeModalOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+            <div className="bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] p-4 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Plus className="w-4 h-4" />
+                <h3 className="font-bold text-sm">নতুন খরচের খাত যোগ করুন</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsExpenseTypeModalOpen(false)}
+                className="w-7 h-7 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateExpenseType}>
+              <div className="p-5 space-y-3 text-xs">
+                <div>
+                  <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1.5">
+                    খরচের খাতের নাম <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    placeholder="যেমন: জাল ও নেট ক্রয়, মাছ পাহারাদার বেতন..."
+                    value={newExpenseTypeName}
+                    onChange={(e) => setNewExpenseTypeName(e.target.value)}
+                    className="h-[42px] w-full px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-600"
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
+                    এখানে যুক্ত করলে খরচের খাতটি সরাসরি খরচসমূহ (Expenses) পেজেও যোগ হয়ে যাবে।
+                  </p>
+                </div>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#1e293b] px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsExpenseTypeModalOpen(false)}
+                  className="h-[38px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold transition-colors cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingExpenseType}
+                  className="h-[38px] px-5 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {savingExpenseType && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  সংরক্ষণ করুন
                 </button>
               </div>
             </form>

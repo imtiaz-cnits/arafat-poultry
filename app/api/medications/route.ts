@@ -6,6 +6,7 @@ import { recordActivity } from "@/lib/audit-service";
 export const dynamic = "force-dynamic";
 
 const CACHE_KEY = "medication_schedules_v1";
+const APPLICATIONS_CACHE_KEY = "medication_applications_v1";
 
 const DEFAULT_SCHEDULES = [
   {
@@ -20,6 +21,7 @@ const DEFAULT_SCHEDULES = [
     status: "SCHEDULED",
     last_applied_date: "2026-10-15",
     next_due_date: "2026-11-15",
+    applied_dates: [] as string[],
     note: "ভ্যাকসিন তৈরির ২ ঘণ্টার মধ্যে পানি শেষ করতে হবে। ক্লোরিনমুক্ত পানিতে মিশাতে হবে।",
     created_at: new Date().toISOString(),
   },
@@ -35,6 +37,7 @@ const DEFAULT_SCHEDULES = [
     status: "SCHEDULED",
     last_applied_date: "2026-10-25",
     next_due_date: "2026-11-05",
+    applied_dates: [] as string[],
     note: "বাচ্চার ১০ম ও ১৮তম দিনে বুস্টার ডোজ প্রয়োগ করতে হবে।",
     created_at: new Date().toISOString(),
   },
@@ -50,6 +53,7 @@ const DEFAULT_SCHEDULES = [
     status: "ACTIVE",
     last_applied_date: "2026-11-03",
     next_due_date: "2026-11-04",
+    applied_dates: [] as string[],
     note: "দুপুরের নরমাল খাবার পানির সাথে ৫-৬ ঘণ্টা খেতে দিতে হবে।",
     created_at: new Date().toISOString(),
   },
@@ -65,6 +69,7 @@ const DEFAULT_SCHEDULES = [
     status: "SCHEDULED",
     last_applied_date: "2026-10-10",
     next_due_date: "2026-11-10",
+    applied_dates: [] as string[],
     note: "চুন ভিজিয়ে ঠান্ডা করে সকাল ৯টায় পুরো পুকুরে ছিটিয়ে দিতে হবে।",
     created_at: new Date().toISOString(),
   },
@@ -80,6 +85,7 @@ const DEFAULT_SCHEDULES = [
     status: "ACTIVE",
     last_applied_date: "2026-11-02",
     next_due_date: "2026-11-03",
+    applied_dates: [] as string[],
     note: "মেঘলা দিনে বা ভোররাতে মাছ ভেসে উঠলে প্রয়োগ করতে হবে।",
     created_at: new Date().toISOString(),
   },
@@ -95,6 +101,7 @@ const DEFAULT_SCHEDULES = [
     status: "SCHEDULED",
     last_applied_date: "2026-10-05",
     next_due_date: "2026-11-05",
+    applied_dates: [] as string[],
     note: "কৃমিনাশক দেওয়ার পরদিন টানা ৩ দিন লিভার টনিক দিতে হবে।",
     created_at: new Date().toISOString(),
   },
@@ -143,13 +150,47 @@ async function saveSchedules(schedules: any[]) {
   });
 }
 
-// GET: List all medication schedules
+async function getStoredApplications(): Promise<any[]> {
+  try {
+    const row = await prisma.cache.findUnique({
+      where: { key: APPLICATIONS_CACHE_KEY },
+    });
+    if (row && row.value) {
+      const parsed = JSON.parse(row.value);
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch (err) {
+    console.error("Failed to read medication applications cache:", err);
+  }
+  return [];
+}
+
+async function saveApplications(apps: any[]) {
+  await prisma.cache.upsert({
+    where: { key: APPLICATIONS_CACHE_KEY },
+    create: {
+      key: APPLICATIONS_CACHE_KEY,
+      value: JSON.stringify(apps),
+      expiration: 2147483647,
+    },
+    update: {
+      value: JSON.stringify(apps),
+      expiration: 2147483647,
+    },
+  });
+}
+
+// GET: List all medication schedules & applied history
 export async function GET(req: NextRequest) {
   try {
-    const list = await getStoredSchedules();
+    const [list, applications] = await Promise.all([
+      getStoredSchedules(),
+      getStoredApplications(),
+    ]);
     return NextResponse.json({
       status: "success",
       data: list,
+      applications,
     });
   } catch (error: any) {
     return NextResponse.json(
@@ -184,7 +225,8 @@ export async function POST(req: NextRequest) {
     }
 
     const currentList = await getStoredSchedules();
-    const newId = currentList.length > 0 ? Math.max(...currentList.map((x: any) => x.id || 0)) + 1 : 1;
+    const newId = currentList.length > 0 ? Math.max(...currentList.map((x: any) => Number(x.id) || 0)) + 1 : 1;
+    const todayStr = new Date().toISOString().split("T")[0];
 
     const newRecord = {
       id: newId,
@@ -196,8 +238,9 @@ export async function POST(req: NextRequest) {
       frequency: frequency || "DAILY",
       time_of_day: time_of_day || "MORNING",
       status: "ACTIVE",
-      last_applied_date: last_applied_date || new Date().toISOString().split("T")[0],
-      next_due_date: next_due_date || new Date().toISOString().split("T")[0],
+      last_applied_date: last_applied_date || "",
+      next_due_date: next_due_date || todayStr,
+      applied_dates: [] as string[],
       note: note ? String(note).trim() : "",
       created_at: new Date().toISOString(),
     };
@@ -259,7 +302,7 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    let currentList = await getStoredSchedules();
+    const currentList = await getStoredSchedules();
     const idx = currentList.findIndex((x: any) => Number(x.id) === Number(id));
     if (idx === -1) {
       return NextResponse.json({ status: "fail", message: "শিডিউল পাওয়া যায়নি" }, { status: 404 });
@@ -274,7 +317,7 @@ export async function PUT(req: NextRequest) {
       dosage: String(dosage).trim(),
       frequency: frequency || currentList[idx].frequency,
       time_of_day: time_of_day || currentList[idx].time_of_day,
-      last_applied_date: last_applied_date || currentList[idx].last_applied_date,
+      last_applied_date: last_applied_date !== undefined ? last_applied_date : currentList[idx].last_applied_date,
       next_due_date: next_due_date || currentList[idx].next_due_date,
       note: note !== undefined ? String(note).trim() : currentList[idx].note,
       updated_at: new Date().toISOString(),
@@ -307,11 +350,163 @@ export async function PUT(req: NextRequest) {
   }
 }
 
-// DELETE: Delete a schedule
+// PATCH: Apply a scheduled medication and record it into Poultry / Fish applied history
+export async function PATCH(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const { id, applied_date, note } = body;
+
+    if (!id) {
+      return NextResponse.json(
+        { status: "fail", message: "শিডিউল আইডি আবশ্যক" },
+        { status: 400 }
+      );
+    }
+
+    const [currentList, currentApps] = await Promise.all([
+      getStoredSchedules(),
+      getStoredApplications(),
+    ]);
+
+    const idx = currentList.findIndex((x: any) => Number(x.id) === Number(id));
+    if (idx === -1) {
+      return NextResponse.json(
+        { status: "fail", message: "শিডিউল পাওয়া যায়নি" },
+        { status: 404 }
+      );
+    }
+
+    const schedule = currentList[idx];
+    const applyDate =
+      applied_date && String(applied_date).trim()
+        ? String(applied_date).trim()
+        : new Date().toISOString().split("T")[0];
+
+    const existingDates: string[] = Array.isArray(schedule.applied_dates)
+      ? schedule.applied_dates
+      : [];
+    const updatedDates = existingDates.includes(applyDate)
+      ? existingDates
+      : [applyDate, ...existingDates];
+
+    currentList[idx] = {
+      ...schedule,
+      last_applied_date: applyDate,
+      applied_dates: updatedDates,
+      updated_at: new Date().toISOString(),
+    };
+
+    const newAppId =
+      currentApps.length > 0
+        ? Math.max(...currentApps.map((a: any) => Number(a.id) || 0)) + 1
+        : 1;
+
+    const appRecord = {
+      id: newAppId,
+      schedule_id: Number(schedule.id),
+      medicine_name: schedule.medicine_name,
+      target_type: schedule.target_type || "POULTRY",
+      target_name: schedule.target_name,
+      disease: schedule.disease || "",
+      dosage: schedule.dosage,
+      frequency: schedule.frequency || "DAILY",
+      time_of_day: schedule.time_of_day || "MORNING",
+      applied_date: applyDate,
+      applied_at: new Date().toISOString(),
+      next_due_date: schedule.next_due_date || applyDate,
+      note:
+        note !== undefined && String(note).trim()
+          ? String(note).trim()
+          : schedule.note || "",
+    };
+
+    currentApps.unshift(appRecord);
+
+    await Promise.all([
+      saveSchedules(currentList),
+      saveApplications(currentApps),
+    ]);
+
+    try {
+      const authUser = await getAuthUser(req);
+      await recordActivity({
+        req,
+        userId: authUser?.id,
+        action: "APPLY",
+        module: "Medication & Vaccine",
+        entityId: String(schedule.id),
+        description: `Applied medicine "${schedule.medicine_name}" (${schedule.target_type}) to ${schedule.target_name} on ${applyDate}`,
+      });
+    } catch {}
+
+    return NextResponse.json({
+      status: "success",
+      message: "ওষুধ সফলভাবে প্রয়োগ হিসেবে সংরক্ষণ করা হয়েছে!",
+      data: currentList[idx],
+      application: appRecord,
+    });
+  } catch (error: any) {
+    return NextResponse.json(
+      { status: "fail", message: error?.message || "ওষুধ প্রয়োগ সংরক্ষণ ব্যর্থ হয়েছে" },
+      { status: 500 }
+    );
+  }
+}
+
+// DELETE: Delete a schedule or an applied medication record
 export async function DELETE(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
+    const applicationId = Number(searchParams.get("application_id"));
     const id = Number(searchParams.get("id"));
+
+    if (applicationId) {
+      const [currentApps, currentSchedules] = await Promise.all([
+        getStoredApplications(),
+        getStoredSchedules(),
+      ]);
+      const targetApp = currentApps.find((a: any) => Number(a.id) === applicationId);
+      const updatedApps = currentApps.filter((a: any) => Number(a.id) !== applicationId);
+      await saveApplications(updatedApps);
+
+      // Sync applied_dates on parent schedule if no remaining application exists for that schedule + date
+      if (targetApp) {
+        const stillHasSameDate = updatedApps.some(
+          (a: any) =>
+            Number(a.schedule_id) === Number(targetApp.schedule_id) &&
+            a.applied_date === targetApp.applied_date
+        );
+        if (!stillHasSameDate) {
+          const sIdx = currentSchedules.findIndex(
+            (s: any) => Number(s.id) === Number(targetApp.schedule_id)
+          );
+          if (sIdx !== -1 && Array.isArray(currentSchedules[sIdx].applied_dates)) {
+            currentSchedules[sIdx].applied_dates = currentSchedules[sIdx].applied_dates.filter(
+              (d: string) => d !== targetApp.applied_date
+            );
+            await saveSchedules(currentSchedules);
+          }
+        }
+      }
+
+      try {
+        const authUser = await getAuthUser(req);
+        await recordActivity({
+          req,
+          userId: authUser?.id,
+          action: "DELETE",
+          module: "Medication & Vaccine",
+          entityId: String(applicationId),
+          description: `Deleted applied medication log #${applicationId}`,
+        });
+      } catch {}
+
+      return NextResponse.json({
+        status: "success",
+        message: "প্রয়োগ রেকর্ড সফলভাবে মুছে ফেলা হয়েছে",
+      });
+    }
+
     if (!id) {
       return NextResponse.json({ status: "fail", message: "ID is required" }, { status: 400 });
     }
@@ -343,4 +538,3 @@ export async function DELETE(req: NextRequest) {
     );
   }
 }
-

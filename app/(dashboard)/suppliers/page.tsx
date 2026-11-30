@@ -21,7 +21,7 @@ import {
   Receipt,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
-import { CustomSelect, Pagination, DeleteConfirmModal, TableSkeleton, CardSkeleton , PageSkeleton } from "@/components/ui";
+import { CustomSelect, CustomDatePicker, Pagination, DeleteConfirmModal, TableSkeleton, CardSkeleton , PageSkeleton } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 
 interface Supplier {
@@ -68,6 +68,7 @@ export default function SuppliersPage() {
     discount_amount: "0",
     payment_method: "Cash",
     transaction_id: "",
+    due_collection_date: "",
   });
 
   const [saving, setSaving] = useState(false);
@@ -109,12 +110,15 @@ export default function SuppliersPage() {
 
   // Open Pay Due Modal
   const handleOpenPay = (s: Supplier) => {
+    const now = new Date();
+    const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     setSelectedSupplier(s);
     setPaymentData({
       paid_amount: String(s.purchase_payable_amount),
       discount_amount: "0",
       payment_method: "Cash",
       transaction_id: "",
+      due_collection_date: todayLocal,
     });
     setIsPayModalOpen(true);
   };
@@ -189,6 +193,7 @@ export default function SuppliersPage() {
           discount_amount: paymentData.discount_amount,
           payment_method: paymentData.payment_method,
           transaction_id: paymentData.transaction_id,
+          due_collection_date: paymentData.due_collection_date,
         }),
       });
 
@@ -731,7 +736,7 @@ export default function SuppliersPage() {
             </div>
 
             <form onSubmit={handleSubmitPayment} className="flex flex-col flex-1 min-h-0 overflow-hidden">
-            <div className="p-5 space-y-3.5 flex-1 min-h-0 overflow-y-auto">
+            <div className="p-5 space-y-3.5 flex-1 min-h-0 overflow-y-auto custom-scrollbar">
               {/* Supplier Info Badge */}
               <div className="bg-slate-50 dark:bg-[#1e293b] p-3 rounded-xl border border-[#cbd5e1] dark:border-[#334155] space-y-1 text-xs">
                 <div className="flex justify-between">
@@ -778,6 +783,21 @@ export default function SuppliersPage() {
                     setPaymentData({ ...paymentData, discount_amount: e.target.value })
                   }
                   className="w-full h-[42px] px-3 text-xs bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] rounded-xl text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+              </div>
+
+              {/* Payment Date */}
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  পরিশোধের তারিখ
+                </label>
+                <CustomDatePicker
+                  value={paymentData.due_collection_date}
+                  onChange={(val) =>
+                    setPaymentData({ ...paymentData, due_collection_date: val })
+                  }
+                  placement="auto"
+                  placeholder="পরিশোধের তারিখ নির্বাচন করুন"
                 />
               </div>
 

@@ -41,11 +41,13 @@ import { useToast } from "@/components/ui/toast";
 
 interface OrderItem {
   id: number;
+  entry_type?: "INVOICE" | "EXCHANGE" | "OPENING_DUE";
   order_no: string;
   sub_total: number;
   paid_amount: number;
   due_amount: number;
   order_status?: string | null;
+  note?: string | null;
   created_at: string;
 }
 
@@ -468,9 +470,24 @@ export default function CustomerProfilePage({
                     >
                       <td className="text-center font-bold text-slate-400 p-[10px]">{(currentPage - 1) * pageSize + idx + 1}</td>
                       <td className="font-mono font-bold text-slate-800 dark:text-white whitespace-nowrap p-[10px]">
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                          {o.order_no}
-                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-md border ${
+                              o.entry_type === "EXCHANGE"
+                                ? "bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300"
+                                : o.entry_type === "OPENING_DUE"
+                                ? "bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-sans"
+                                : "bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700"
+                            }`}
+                          >
+                            {o.order_no}
+                          </span>
+                          {o.entry_type === "EXCHANGE" && (
+                            <span className="font-sans text-[10px] font-bold text-amber-700 dark:text-amber-400">
+                              (পণ্য বিনিময়)
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="text-slate-600 dark:text-slate-300 whitespace-nowrap p-[10px]">
                         {new Date(o.created_at).toLocaleDateString("en-GB")}
@@ -492,16 +509,28 @@ export default function CustomerProfilePage({
                               : "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
                           }`}
                         >
-                          {o.due_amount <= 0 ? "PAID" : "DUE"}
+                          {o.due_amount <= 0 ? "PAID" : o.paid_amount > 0 ? "PARTIAL" : "DUE"}
                         </span>
                       </td>
                       <td className="text-center p-[10px]">
-                        <Link
-                          href={`/invoices/${o.id}`}
-                          className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 text-[11px] font-bold transition-all inline-block border border-rose-200 dark:border-rose-900/50"
-                        >
-                          View Bill
-                        </Link>
+                        {o.entry_type === "EXCHANGE" ? (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab("ledger")}
+                            className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 text-[11px] font-bold transition-all inline-block border border-amber-200 dark:border-amber-800 cursor-pointer"
+                          >
+                            লেজার দেখুন
+                          </button>
+                        ) : o.entry_type === "OPENING_DUE" ? (
+                          <span className="text-[11px] text-slate-400 font-semibold">—</span>
+                        ) : (
+                          <Link
+                            href={`/invoices/${o.id}`}
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 text-[11px] font-bold transition-all inline-block border border-rose-200 dark:border-rose-900/50"
+                          >
+                            View Bill
+                          </Link>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -676,7 +705,7 @@ export default function CustomerProfilePage({
                           ple.transaction_type
                         )}
                       </td>
-                      <td className="text-slate-500 dark:text-slate-400 max-w-xs truncate p-[10px]">
+                      <td className="text-slate-500 dark:text-slate-400 min-w-[220px] whitespace-normal break-words p-[10px]">
                         {ple.note || "-"}
                       </td>
                       <td className="text-right font-bold text-rose-600 dark:text-rose-400 p-[10px]">
@@ -767,6 +796,16 @@ export default function CustomerProfilePage({
                   ))
                 )}
               </tbody>
+              {customer.orders.length > 0 && (
+                <tfoot>
+                  <tr className="bg-slate-100 font-black border-t-2 border-black">
+                    <td colSpan={3} className="border border-black p-1.5 text-right">মোট (Total):</td>
+                    <td className="border border-black p-1.5 text-right font-mono">{formatBdCurrency(customer.kpi.total_order_amount)}</td>
+                    <td className="border border-black p-1.5 text-right font-mono text-emerald-800">{formatBdCurrency(customer.kpi.total_paid_amount)}</td>
+                    <td className="border border-black p-1.5 text-right font-mono text-rose-800">{formatBdCurrency(customer.kpi.total_order_due)}</td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         </div>
@@ -855,7 +894,7 @@ export default function CustomerProfilePage({
 
             {/* Form */}
             <form onSubmit={handleCollectDue} className="flex flex-col flex-1 min-h-0 overflow-hidden">
-            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0 custom-scrollbar">
               <div className="p-3 rounded-xl bg-rose-50/50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/50 flex items-center justify-between">
                 <div>
                   <span className="text-[10px] text-slate-400 uppercase font-bold block">

@@ -19,22 +19,18 @@ export async function GET(
       include: {
         purchases: {
           orderBy: { id: "desc" },
-          take: 50,
         },
         supplier_due_collections: {
           orderBy: { id: "desc" },
-          take: 50,
         },
         purchase_returns: {
           orderBy: { id: "desc" },
-          take: 50,
           include: {
             products: true,
           },
         },
         party_ledger_entries: {
           orderBy: { id: "desc" },
-          take: 100,
         },
       },
     });
@@ -43,11 +39,118 @@ export async function GET(
       return NextResponse.json({ status: "fail", message: "Supplier not found" }, { status: 404 });
     }
 
-    const currentPayable = parseFloat(supplier.purchase_payable_amount || "0");
+    const currentPayable = Number(parseFloat(supplier.purchase_payable_amount || "0").toFixed(2));
     const totalPurchases = supplier.purchases.length;
-    const totalPurchaseAmount = supplier.purchases.reduce((acc, p) => acc + (parseFloat(p.grand_subtotal || "0") || 0), 0);
-    const totalPaidAmount = supplier.purchases.reduce((acc, p) => acc + (parseFloat(p.paid_amount || "0") || 0), 0);
-    const totalPurchaseDue = supplier.purchases.reduce((acc, p) => acc + (parseFloat(p.due_amount || "0") || 0), 0);
+
+    // 1. Build accurate net purchase total (grand_subtotal + delivery_charge, respecting settlement discounts)
+    const purchaseRows = supplier.purchases.map((p) => {
+      const baseSub = parseFloat(p.grand_subtotal || "0") || 0;
+      const deliveryCharge = parseFloat(String(p.delivery_charge || 0)) || 0;
+      const grossTotal = Number((baseSub + deliveryCharge).toFixed(2));
+      const rawPaid = parseFloat(p.paid_amount || "0") || 0;
+      const rawDue = parseFloat(p.due_amount || "0") || 0;
+      const netTotal =
+        rawPaid + rawDue > 0 && rawPaid + rawDue < grossTotal
+          ? Number((rawPaid + rawDue).toFixed(2))
+          : grossTotal;
+      return {
+        id: Number(p.id),
+        entry_type: "PURCHASE" as "PURCHASE" | "EXCHANGE" | "OPENING_DUE",
+        purchase_id: p.purchase_id,
+        referance_no: p.referance_no,
+        base_subtotal: baseSub,
+        delivery_charge: deliveryCharge,
+        grand_subtotal: netTotal,
+        paid_amount: rawPaid,
+        due_amount: rawDue,
+        date: p.date ? p.date.toISOString().split("T")[0] : null,
+        created_at: p.created_at,
+      };
+    });
+
+    // 2. Include Feed/Egg Exchange ledger transactions (reference_type === "EXCHANGE") that affect supplier payable
+    const exchangeRows = (supplier.party_ledger_entries || [])
+      .filter(
+        (ple) =>
+          ple.reference_type === "EXCHANGE" ||
+          (ple.reference_no && ple.reference_no.startsWith("EXC-"))
+      )
+      .map((ple) => {
+        const totalAmt = Number(parseFloat(String(ple.credit || "0")).toFixed(2));
+        const paidAmt = Number(parseFloat(String(ple.debit || "0")).toFixed(2));
+        const dueAmt = Number(Math.max(0, totalAmt - paidAmt).toFixed(2));
+        const d = ple.date || ple.created_at;
+        return {
+          id: -Number(ple.id),
+          entry_type: "EXCHANGE" as "PURCHASE" | "EXCHANGE" | "OPENING_DUE",
+          purchase_id: ple.reference_no || `EXC-${ple.id}`,
+          referance_no: "পণ্য বিনিময়",
+          base_subtotal: totalAmt,
+          delivery_charge: 0,
+          grand_subtotal: totalAmt,
+          paid_amount: paidAmt,
+          due_amount: dueAmt,
+          date: d ? new Date(d).toISOString().split("T")[0] : null,
+          created_at: d,
+        };
+      })
+      .filter((r) => r.grand_subtotal > 0 || r.due_amount > 0);
+
+    const computedPurchases = [...purchaseRows, ...exchangeRows].sort((a, b) => {
+      const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+      return tb - ta;
+    });
+
+    // 3. Reconcile against authoritative currentPayable:
+    //    - If raw combined due > currentPayable: allocate cleared amount FIFO (oldest first)
+    //    - If currentPayable > raw combined due: add explicit Opening / Previous Payable row so Σ due === currentPayable
+    const rawCombinedDue = Number(
+      computedPurchases.reduce((acc, p) => acc + p.due_amount, 0).toFixed(2)
+    );
+
+    if (rawCombinedDue > currentPayable + 0.005) {
+      let unallocatedCleared = Number((rawCombinedDue - currentPayable).toFixed(2));
+      for (let i = computedPurchases.length - 1; i >= 0 && unallocatedCleared > 0.005; i--) {
+        const pur = computedPurchases[i];
+        if (pur.due_amount <= 0) continue;
+        const alloc = Number(Math.min(unallocatedCleared, pur.due_amount).toFixed(2));
+        pur.paid_amount = Number((pur.paid_amount + alloc).toFixed(2));
+        pur.due_amount = Number(Math.max(0, pur.due_amount - alloc).toFixed(2));
+        unallocatedCleared = Number(Math.max(0, unallocatedCleared - alloc).toFixed(2));
+      }
+    } else if (currentPayable > rawCombinedDue + 0.005) {
+      const openingPayable = Number((currentPayable - rawCombinedDue).toFixed(2));
+      computedPurchases.push({
+        id: 0,
+        entry_type: "OPENING_DUE",
+        purchase_id: "পূর্বের বকেয়া দেনা",
+        referance_no: "Opening Balance",
+        base_subtotal: openingPayable,
+        delivery_charge: 0,
+        grand_subtotal: openingPayable,
+        paid_amount: 0,
+        due_amount: openingPayable,
+        date: supplier.created_at ? new Date(supplier.created_at).toISOString().split("T")[0] : null,
+        created_at: supplier.created_at,
+      });
+    }
+
+    const totalPurchaseAmount = Number(
+      computedPurchases.reduce((acc, p) => acc + p.grand_subtotal, 0).toFixed(2)
+    );
+    const totalPurchasePaid = Number(
+      computedPurchases.reduce((acc, p) => acc + p.paid_amount, 0).toFixed(2)
+    );
+    const totalPurchaseDue = Number(
+      computedPurchases.reduce((acc, p) => acc + p.due_amount, 0).toFixed(2)
+    );
+    const directCollectionsPaid = Number(
+      supplier.supplier_due_collections
+        .reduce((acc, dc) => acc + (parseFloat(dc.paid_amount || "0") || 0), 0)
+        .toFixed(2)
+    );
+    const totalPaidAmount = computedPurchases.length > 0 ? totalPurchasePaid : directCollectionsPaid;
 
     return NextResponse.json({
       status: "success",
@@ -62,13 +165,7 @@ export async function GET(
           total_purchase_due: totalPurchaseDue,
           current_payable: currentPayable,
         },
-        purchases: supplier.purchases.map((p) => ({
-          ...p,
-          id: Number(p.id),
-          grand_subtotal: parseFloat(p.grand_subtotal || "0"),
-          paid_amount: parseFloat(p.paid_amount || "0"),
-          due_amount: parseFloat(p.due_amount || "0"),
-        })),
+        purchases: computedPurchases,
         supplier_due_collections: supplier.supplier_due_collections.map((dc) => ({
           ...dc,
           id: Number(dc.id),

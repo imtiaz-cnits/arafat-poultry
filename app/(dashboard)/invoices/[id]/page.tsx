@@ -44,6 +44,7 @@ interface InvoiceData {
     customer_name: string;
     mobile: string;
     address_details?: string | null;
+    previous_due_amount?: number;
   } | null;
   challan?: {
     id: number;
@@ -166,7 +167,12 @@ export default function InvoiceBillPage({
   const netAmount = invoice.net_payable;
   const paidAmount = invoice.paid_amount;
   const todayDue = invoice.due_amount;
-  const prevDue = invoice.previous_due_amount || 0;
+  const rawPrevDue = invoice.previous_due_amount || 0;
+  const liveCustomerDue = invoice.customer?.previous_due_amount;
+  const prevDue =
+    liveCustomerDue !== undefined
+      ? Math.min(rawPrevDue, Math.max(0, liveCustomerDue - todayDue))
+      : rawPrevDue;
   const grandTotalDue = todayDue + prevDue;
 
   if (loading && !invoice) {

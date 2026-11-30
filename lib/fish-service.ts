@@ -1383,6 +1383,7 @@ export async function recordBatchExpense(params: RecordBatchExpenseParams) {
             date: expDate,
             note: `Fish Batch Expense (${categoryName}) - ${pondDisplayName} [${batch.batch_no}]: ${params.note || ""}`,
             userId: params.userId,
+            allowOverdraft: true,
           },
           tx
         );

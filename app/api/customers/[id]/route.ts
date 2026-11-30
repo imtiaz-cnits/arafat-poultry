@@ -19,19 +19,15 @@ export async function GET(
       include: {
         orders: {
           orderBy: { id: "desc" },
-          take: 50,
         },
         customer_payment_details: {
           orderBy: { id: "desc" },
-          take: 50,
         },
         product_returns: {
           orderBy: { id: "desc" },
-          take: 50,
         },
         party_ledger_entries: {
           orderBy: { id: "desc" },
-          take: 100,
         },
       },
     });
@@ -40,11 +36,127 @@ export async function GET(
       return NextResponse.json({ status: "fail", message: "Customer not found" }, { status: 404 });
     }
 
+    const currentDue = Number(parseFloat(customer.previous_due_amount || "0").toFixed(2));
     const totalOrders = customer.orders.length;
-    const totalOrderAmount = customer.orders.reduce((acc, o) => acc + (Number(o.sub_total) || 0), 0);
-    const totalPaidAmount = customer.orders.reduce((acc, o) => acc + (Number(o.paid_amount) || 0), 0);
-    const totalOrderDue = customer.orders.reduce((acc, o) => acc + (Number(o.due_amount) || 0), 0);
-    const currentDue = parseFloat(customer.previous_due_amount || "0");
+
+    // 1. Build accurate net-payable per sales invoice (sub_total + delivery - discount - return_adjustment)
+    const invoiceRows = customer.orders.map((o) => {
+      const grossSubTotal = Number(o.sub_total || 0);
+      const deliveryCharge = Number(o.delivery_charge || 0);
+      const discountAmount = Number(o.discount_amount || 0);
+      const returnAdj = Number(o.return_adjustment_amount || 0);
+      const netPayable = Number(
+        Math.max(0, grossSubTotal + deliveryCharge - (discountAmount + returnAdj)).toFixed(2)
+      );
+      const rawPaid = Number(o.paid_amount || 0);
+      const rawDue = Number(o.due_amount || 0);
+      return {
+        id: Number(o.id),
+        entry_type: "INVOICE" as "INVOICE" | "EXCHANGE" | "OPENING_DUE",
+        order_no: o.order_no || `ORD-${o.id}`,
+        gross_sub_total: grossSubTotal,
+        delivery_charge: deliveryCharge,
+        discount_amount: discountAmount,
+        return_adjustment_amount: returnAdj,
+        sub_total: netPayable,
+        net_payable: netPayable,
+        paid_amount: rawPaid,
+        due_amount: rawDue,
+        challan_status: o.challan_status,
+        note: o.order_note || null,
+        created_at: o.created_at,
+      };
+    });
+
+    // 2. Include Feed/Egg Exchange ledger transactions (reference_type === "EXCHANGE") that affect customer due
+    const exchangeRows = (customer.party_ledger_entries || [])
+      .filter(
+        (ple) =>
+          ple.reference_type === "EXCHANGE" ||
+          (ple.reference_no && ple.reference_no.startsWith("EXC-"))
+      )
+      .map((ple) => {
+        const totalAmt = Number(parseFloat(String(ple.debit || "0")).toFixed(2));
+        const paidAmt = Number(parseFloat(String(ple.credit || "0")).toFixed(2));
+        const dueAmt = Number(Math.max(0, totalAmt - paidAmt).toFixed(2));
+        return {
+          id: -Number(ple.id),
+          entry_type: "EXCHANGE" as "INVOICE" | "EXCHANGE" | "OPENING_DUE",
+          order_no: ple.reference_no || `EXC-${ple.id}`,
+          gross_sub_total: totalAmt,
+          delivery_charge: 0,
+          discount_amount: 0,
+          return_adjustment_amount: 0,
+          sub_total: totalAmt,
+          net_payable: totalAmt,
+          paid_amount: paidAmt,
+          due_amount: dueAmt,
+          challan_status: null,
+          note: ple.note || null,
+          created_at: ple.date || ple.created_at,
+        };
+      })
+      .filter((r) => r.sub_total > 0 || r.due_amount > 0);
+
+    // Combine and sort newest first by created_at
+    const computedOrders = [...invoiceRows, ...exchangeRows].sort((a, b) => {
+      const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+      return tb - ta;
+    });
+
+    // 3. Reconcile against authoritative currentDue:
+    //    - If raw combined due > currentDue: allocate cleared amount FIFO (oldest first)
+    //    - If currentDue > raw combined due: add explicit Opening / Previous Due row so Σ due === currentDue
+    const rawCombinedDue = Number(
+      computedOrders.reduce((acc, o) => acc + o.due_amount, 0).toFixed(2)
+    );
+
+    if (rawCombinedDue > currentDue + 0.005) {
+      let unallocatedCleared = Number((rawCombinedDue - currentDue).toFixed(2));
+      for (let i = computedOrders.length - 1; i >= 0 && unallocatedCleared > 0.005; i--) {
+        const ord = computedOrders[i];
+        if (ord.due_amount <= 0) continue;
+        const alloc = Number(Math.min(unallocatedCleared, ord.due_amount).toFixed(2));
+        ord.paid_amount = Number((ord.paid_amount + alloc).toFixed(2));
+        ord.due_amount = Number(Math.max(0, ord.due_amount - alloc).toFixed(2));
+        unallocatedCleared = Number(Math.max(0, unallocatedCleared - alloc).toFixed(2));
+      }
+    } else if (currentDue > rawCombinedDue + 0.005) {
+      const openingDue = Number((currentDue - rawCombinedDue).toFixed(2));
+      computedOrders.push({
+        id: 0,
+        entry_type: "OPENING_DUE",
+        order_no: "পূর্বের বকেয়া",
+        gross_sub_total: openingDue,
+        delivery_charge: 0,
+        discount_amount: 0,
+        return_adjustment_amount: 0,
+        sub_total: openingDue,
+        net_payable: openingDue,
+        paid_amount: 0,
+        due_amount: openingDue,
+        challan_status: null,
+        note: "প্রারম্ভিক / পূর্বের বকেয়া ব্যালেন্স (Opening Balance)",
+        created_at: customer.created_at,
+      });
+    }
+
+    const totalOrderAmount = Number(
+      computedOrders.reduce((acc, o) => acc + o.sub_total, 0).toFixed(2)
+    );
+    const totalOrderPaid = Number(
+      computedOrders.reduce((acc, o) => acc + o.paid_amount, 0).toFixed(2)
+    );
+    const totalOrderDue = Number(
+      computedOrders.reduce((acc, o) => acc + o.due_amount, 0).toFixed(2)
+    );
+    const directPaymentsSum = Number(
+      customer.customer_payment_details
+        .reduce((acc, cp) => acc + (parseFloat(cp.paid_amount || "0") || 0), 0)
+        .toFixed(2)
+    );
+    const totalPaidAmount = computedOrders.length > 0 ? totalOrderPaid : directPaymentsSum;
 
     return NextResponse.json({
       status: "success",
@@ -65,15 +177,7 @@ export async function GET(
           total_order_due: totalOrderDue,
           current_due: currentDue,
         },
-        orders: customer.orders.map((o) => ({
-          id: Number(o.id),
-          order_no: o.order_no,
-          sub_total: Number(o.sub_total || 0),
-          paid_amount: Number(o.paid_amount || 0),
-          due_amount: Number(o.due_amount || 0),
-          challan_status: o.challan_status,
-          created_at: o.created_at,
-        })),
+        orders: computedOrders,
         customer_payment_details: customer.customer_payment_details.map((cp) => ({
           id: Number(cp.id),
           paid_amount: parseFloat(cp.paid_amount || "0"),
