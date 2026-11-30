@@ -23,6 +23,7 @@ import {
   Trash2,
   Pencil,
   Tag,
+  Truck,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomDatePicker, CustomSelect, useToast, Pagination, PageSkeleton, DeleteConfirmModal } from "@/components/ui";
@@ -131,6 +132,64 @@ export default function ChickenManagementPage() {
   const [isAddBreedModalOpen, setIsAddBreedModalOpen] = useState(false);
   const [newShedInput, setNewShedInput] = useState("");
   const [newBreedInput, setNewBreedInput] = useState("");
+
+  // Quick Add Supplier Modal State (synced with Suppliers page / DB)
+  const [isAddSupplierModalOpen, setIsAddSupplierModalOpen] = useState(false);
+  const [savingQuickSupplier, setSavingQuickSupplier] = useState(false);
+  const [quickSupplierForm, setQuickSupplierForm] = useState({
+    name: "",
+    company: "",
+    mobile: "",
+    purchase_payable_amount: "0",
+    address: "",
+    email: "",
+  });
+
+  const handleSaveQuickSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickSupplierForm.name.trim() || !quickSupplierForm.company.trim() || !quickSupplierForm.mobile.trim()) {
+      toast.error("সরবরাহকারীর নাম, কোম্পানি এবং মোবাইল নম্বর আবশ্যক", "সতর্কতা");
+      return;
+    }
+    try {
+      setSavingQuickSupplier(true);
+      const res = await fetch("/api/suppliers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: quickSupplierForm.name.trim(),
+          company: quickSupplierForm.company.trim(),
+          mobile: quickSupplierForm.mobile.trim(),
+          purchase_payable_amount: quickSupplierForm.purchase_payable_amount || "0",
+          address: quickSupplierForm.address.trim(),
+          email: quickSupplierForm.email.trim(),
+          status: "active",
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.status === "success" && json.data) {
+        const created = { id: Number(json.data.id), name: json.data.name };
+        setSuppliers((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
+        setNewFlock((prev) => ({ ...prev, supplier_id: String(created.id) }));
+        setQuickSupplierForm({
+          name: "",
+          company: "",
+          mobile: "",
+          purchase_payable_amount: "0",
+          address: "",
+          email: "",
+        });
+        setIsAddSupplierModalOpen(false);
+        toast.success("নতুন সরবরাহকারী সফলভাবে যুক্ত হয়েছে!", "সফল");
+      } else {
+        toast.error(json.message || "সরবরাহকারী সংরক্ষণ করা যায়নি", "ত্রুটি");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } finally {
+      setSavingQuickSupplier(false);
+    }
+  };
 
   // Load custom sheds and breeds from localStorage
   useEffect(() => {
@@ -630,8 +689,15 @@ export default function ChickenManagementPage() {
                             গড় ওজন: {initialWeightDisplay}
                           </div>
                         </td>
-                        <td className="p-[10px] text-center font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
-                          {chickBirds > 0 ? `${chickBirds.toLocaleString("en-US")} টি` : "0"}
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <div className="font-bold text-amber-600 dark:text-amber-400">
+                            {chickBirds > 0 ? `${chickBirds.toLocaleString("en-US")} টি` : "0"}
+                          </div>
+                          {chickBirds > 0 && (
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold mt-0.5">
+                              গড় ওজন: {weightDisplay}
+                            </div>
+                          )}
                         </td>
                         <td className="p-[10px] text-center whitespace-nowrap">
                           <div className="font-bold text-sky-700 dark:text-sky-400">
@@ -1020,15 +1086,27 @@ export default function ChickenManagementPage() {
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
                   সরবরাহকারী / হ্যাচারি (Supplier / Hatchery - ঐচ্ছিক)
                 </label>
-                <CustomSelect
-                  options={[
-                    { value: "", label: "নিজস্ব সংগ্রহ / কোনো সরবরাহকারী নয়" },
-                    ...suppliers.map((s) => ({ value: s.id, label: s.name })),
-                  ]}
-                  value={newFlock.supplier_id}
-                  onChange={(val) => setNewFlock({ ...newFlock, supplier_id: String(val) })}
-                  placeholder="সরবরাহকারী নির্বাচন করুন..."
-                />
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <CustomSelect
+                      options={[
+                        { value: "", label: "নিজস্ব সংগ্রহ / কোনো সরবরাহকারী নয়" },
+                        ...suppliers.map((s) => ({ value: String(s.id), label: s.name })),
+                      ]}
+                      value={newFlock.supplier_id}
+                      onChange={(val) => setNewFlock({ ...newFlock, supplier_id: String(val) })}
+                      placeholder="সরবরাহকারী নির্বাচন করুন..."
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsAddSupplierModalOpen(true)}
+                    className="h-[42px] w-[42px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white flex items-center justify-center shrink-0 cursor-pointer shadow-xs transition-colors"
+                    title="নতুন সরবরাহকারী যোগ করুন"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               {/* Price & Payment */}
@@ -1316,6 +1394,152 @@ export default function ChickenManagementPage() {
                   className="h-[38px] px-5 rounded-xl bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] hover:from-[#0f3d21] hover:to-[#14532d] text-white text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
                 >
                   <span>জাত সংরক্ষণ করুন</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Add New Supplier Modal (Same as Suppliers Page) */}
+      {isAddSupplierModalOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4 animate-in fade-in duration-200">
+          <div className="w-full max-w-lg bg-white dark:bg-[#0f172a] rounded-[16px] shadow-2xl overflow-hidden border border-[#cbd5e1] dark:border-[#334155] max-h-[90vh] flex flex-col">
+            <div className="modal-header-brand bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] px-5 py-3.5 flex items-center justify-between text-white shrink-0">
+              <div className="flex items-center gap-2">
+                <Truck className="w-5 h-5 text-white" />
+                <h3 className="text-sm font-bold tracking-wide uppercase m-0 text-white">
+                  নতুন সরবরাহকারী যোগ (ADD NEW SUPPLIER)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAddSupplierModalOpen(false)}
+                className="w-[28px] h-[28px] rounded-full bg-[#dc2626] hover:bg-red-700 text-white flex items-center justify-center cursor-pointer transition-colors shadow-xs"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveQuickSupplier} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+              <div className="p-5 space-y-3.5 flex-1 min-h-0 overflow-y-auto text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                      সরবরাহকারীর নাম (Supplier Name) <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Md. Shahidul Islam"
+                      value={quickSupplierForm.name}
+                      onChange={(e) =>
+                        setQuickSupplierForm({ ...quickSupplierForm, name: e.target.value })
+                      }
+                      className="w-full h-[42px] px-3 bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] rounded-xl text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                      কোম্পানি / প্রতিষ্ঠান (Company) <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. RFL Hardware Ltd"
+                      value={quickSupplierForm.company}
+                      onChange={(e) =>
+                        setQuickSupplierForm({ ...quickSupplierForm, company: e.target.value })
+                      }
+                      className="w-full h-[42px] px-3 bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] rounded-xl text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                      মোবাইল নম্বর (Mobile Phone) <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="017xxxxxxxx"
+                      value={quickSupplierForm.mobile}
+                      onChange={(e) =>
+                        setQuickSupplierForm({ ...quickSupplierForm, mobile: e.target.value })
+                      }
+                      className="w-full h-[42px] px-3 bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] rounded-xl text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                      পূর্বের প্রদেয় বকেয়া (Payable Due ৳)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      placeholder="0"
+                      value={quickSupplierForm.purchase_payable_amount}
+                      onChange={(e) =>
+                        setQuickSupplierForm({
+                          ...quickSupplierForm,
+                          purchase_payable_amount: e.target.value,
+                        })
+                      }
+                      className="w-full h-[42px] px-3 bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] rounded-xl text-slate-900 dark:text-slate-100 font-bold focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    ঠিকানা / গুদাম অবস্থান (Address)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Tejgaon I/A, Dhaka"
+                    value={quickSupplierForm.address}
+                    onChange={(e) =>
+                      setQuickSupplierForm({ ...quickSupplierForm, address: e.target.value })
+                    }
+                    className="w-full h-[42px] px-3 bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] rounded-xl text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    ইমেইল এড্রেস (ঐচ্ছিক)
+                  </label>
+                  <input
+                    type="email"
+                    placeholder="supplier@company.com"
+                    value={quickSupplierForm.email}
+                    onChange={(e) =>
+                      setQuickSupplierForm({ ...quickSupplierForm, email: e.target.value })
+                    }
+                    className="w-full h-[42px] px-3 bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] rounded-xl text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div className="shrink-0 bg-slate-50 dark:bg-[#1e293b] px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2.5 z-10">
+                <button
+                  type="button"
+                  disabled={savingQuickSupplier}
+                  onClick={() => setIsAddSupplierModalOpen(false)}
+                  className="h-[38px] px-4 rounded-xl bg-[#dc2626] hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingQuickSupplier}
+                  className="h-[38px] px-5 rounded-xl bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] hover:from-[#0f3d21] hover:to-[#14532d] text-white text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
+                >
+                  {savingQuickSupplier && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>সরবরাহকারী সংরক্ষণ করুন</span>
                 </button>
               </div>
             </form>

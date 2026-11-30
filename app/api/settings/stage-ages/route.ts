@@ -3,7 +3,7 @@ import { requireAuth } from "@/lib/auth";
 import {
   getStageAgeConfig,
   saveStageAgeConfig,
-  DEFAULT_STAGE_AGE_CONFIG,
+  getDefaultStageAgeConfig,
   StageAgeDomain,
 } from "@/lib/age-stage-config";
 
@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
   } catch (error: any) {
     console.error("Stage Age Config GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "বয়স নির্ধারণ তথ্য লোড করা যায়নি" },
+      { status: "fail", message: error?.message || "বয়স ও ওজন নির্ধারণ তথ্য লোড করা যায়নি" },
       { status: 500 }
     );
   }
@@ -61,16 +61,19 @@ export async function PUT(req: NextRequest) {
     }
 
     if (body.reset) {
-      const resetCfg = await saveStageAgeConfig(domain, DEFAULT_STAGE_AGE_CONFIG);
+      const resetCfg = await saveStageAgeConfig(domain, getDefaultStageAgeConfig(domain));
       return NextResponse.json({
         status: "success",
         data: resetCfg,
-        message: "বয়সের ধাপ ডিফল্ট মানে রিসেট করা হয়েছে",
+        message: "বয়স ও ওজনের ধাপ ডিফল্ট মানে রিসেট করা হয়েছে",
       });
     }
 
     const stage1MaxDays = Number(body.stage1MaxDays);
     const stage2MaxDays = Number(body.stage2MaxDays);
+    const stage1WeightG = Number(body.stage1WeightG);
+    const stage2WeightG = Number(body.stage2WeightG);
+    const stage3WeightG = Number(body.stage3WeightG);
 
     if (!Number.isFinite(stage1MaxDays) || stage1MaxDays < 1) {
       return NextResponse.json(
@@ -85,20 +88,36 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    const hasValidWeights =
+      Number.isFinite(stage1WeightG) &&
+      stage1WeightG > 0 &&
+      Number.isFinite(stage2WeightG) &&
+      stage2WeightG > 0 &&
+      Number.isFinite(stage3WeightG) &&
+      stage3WeightG > 0;
+
     const saved = await saveStageAgeConfig(domain, {
       stage1MaxDays,
       stage2MaxDays,
+      ...(hasValidWeights
+        ? {
+            stage1WeightG,
+            stage2WeightG,
+            stage3WeightG,
+            customWeightsEnabled: true,
+          }
+        : {}),
     });
 
     return NextResponse.json({
       status: "success",
       data: saved,
-      message: "বয়সের ধাপ সফলভাবে সংরক্ষণ করা হয়েছে!",
+      message: "বয়স ও ওজনের ধাপ সফলভাবে সংরক্ষণ করা হয়েছে!",
     });
   } catch (error: any) {
     console.error("Stage Age Config PUT Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "বয়স নির্ধারণ সংরক্ষণ করা যায়নি" },
+      { status: "fail", message: error?.message || "বয়স ও ওজন নির্ধারণ সংরক্ষণ করা যায়নি" },
       { status: 500 }
     );
   }

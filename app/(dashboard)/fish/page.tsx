@@ -179,6 +179,11 @@ export default function FishFarmingPage() {
   const [isMortalityModalOpen, setIsMortalityModalOpen] = useState(false);
   const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
   const [isPondModalOpen, setIsPondModalOpen] = useState(false);
+  const [isSpeciesModalOpen, setIsSpeciesModalOpen] = useState(false);
+  const [savingSpecies, setSavingSpecies] = useState(false);
+  const [newSpeciesName, setNewSpeciesName] = useState("");
+  const [newSpeciesScientific, setNewSpeciesScientific] = useState("");
+  const [newSpeciesCultureDays, setNewSpeciesCultureDays] = useState("180");
   const [submitting, setSubmitting] = useState(false);
 
   // Quick Action & Detail Modals State
@@ -710,6 +715,9 @@ export default function FishFarmingPage() {
         toast.success(
           json.message || (isEdit ? "পুকুরের তথ্য সফলভাবে হালনাগাদ হয়েছে" : "পুকুর সফলভাবে তৈরি হয়েছে")
         );
+        if (!isEdit && json.data?.id) {
+          setBatchPondId(Number(json.data.id));
+        }
         setIsPondModalOpen(false);
         setEditingPond(null);
         fetchData();
@@ -720,6 +728,42 @@ export default function FishFarmingPage() {
       toast.error(err.message || "সার্ভার এরর");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleCreateSpecies = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSpeciesName.trim()) {
+      toast.error("মাছের প্রজাতির নাম লিখুন");
+      return;
+    }
+    try {
+      setSavingSpecies(true);
+      const res = await fetch("/api/fish/species", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          species_name: newSpeciesName.trim(),
+          scientific_name: newSpeciesScientific.trim() || null,
+          default_culture_days: Number(newSpeciesCultureDays) || 180,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.status === "success" && json.data) {
+        toast.success(json.message || "মাছের প্রজাতি সফলভাবে যুক্ত হয়েছে!");
+        setBatchSpeciesId(Number(json.data.id));
+        setNewSpeciesName("");
+        setNewSpeciesScientific("");
+        setNewSpeciesCultureDays("180");
+        setIsSpeciesModalOpen(false);
+        fetchData();
+      } else {
+        toast.error(json.message || "মাছের প্রজাতি যোগ করতে সমস্যা হয়েছে");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "সার্ভার এরর");
+    } finally {
+      setSavingSpecies(false);
     }
   };
 
@@ -1022,8 +1066,15 @@ export default function FishFarmingPage() {
                             গড় ওজন: {initialWeightDisplay}
                           </div>
                         </td>
-                        <td className="p-[10px] text-center font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
-                          {ponaFish > 0 ? `${ponaFish.toLocaleString("en-US")} টি` : "0"}
+                        <td className="p-[10px] text-center whitespace-nowrap">
+                          <div className="font-bold text-amber-600 dark:text-amber-400">
+                            {ponaFish > 0 ? `${ponaFish.toLocaleString("en-US")} টি` : "0"}
+                          </div>
+                          {ponaFish > 0 && (
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold mt-0.5">
+                              গড় ওজন: {weightDisplay}
+                            </div>
+                          )}
                         </td>
                         <td className="p-[10px] text-center whitespace-nowrap">
                           <div className="font-bold text-sky-700 dark:text-sky-400">
@@ -1561,35 +1612,59 @@ export default function FishFarmingPage() {
                 <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">
                   পুকুর নির্বাচন করুন <span className="text-red-500">*</span>
                 </label>
-                <CustomSelect
-                  options={
-                    data?.ponds.map((p) => ({
-                      value: p.id,
-                      label: p.pond_name,
-                      subLabel: `${p.pond_code} - ${p.area_decimal} শতাংশ`,
-                    })) || []
-                  }
-                  value={batchPondId || ""}
-                  onChange={(v) => setBatchPondId(Number(v))}
-                  placeholder="-- পুকুর সিলেক্ট করুন --"
-                />
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <CustomSelect
+                      options={
+                        data?.ponds.map((p) => ({
+                          value: p.id,
+                          label: p.pond_name,
+                          subLabel: `${p.pond_code} - ${p.area_decimal} শতাংশ`,
+                        })) || []
+                      }
+                      value={batchPondId || ""}
+                      onChange={(v) => setBatchPondId(Number(v))}
+                      placeholder="-- পুকুর সিলেক্ট করুন --"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleOpenCreatePond}
+                    className="h-[42px] w-[42px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white flex items-center justify-center shrink-0 cursor-pointer shadow-xs transition-colors"
+                    title="নতুন পুকুর যোগ করুন"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               <div>
                 <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">
                   মাছের প্রজাতি <span className="text-red-500">*</span>
                 </label>
-                <CustomSelect
-                  options={
-                    data?.species.map((s) => ({
-                      value: s.id,
-                      label: s.species_name,
-                    })) || []
-                  }
-                  value={batchSpeciesId || ""}
-                  onChange={(v) => setBatchSpeciesId(Number(v))}
-                  placeholder="-- প্রজাতি সিলেক্ট করুন --"
-                />
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <CustomSelect
+                      options={
+                        data?.species.map((s) => ({
+                          value: s.id,
+                          label: s.species_name,
+                        })) || []
+                      }
+                      value={batchSpeciesId || ""}
+                      onChange={(v) => setBatchSpeciesId(Number(v))}
+                      placeholder="-- প্রজাতি সিলেক্ট করুন --"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsSpeciesModalOpen(true)}
+                    className="h-[42px] w-[42px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white flex items-center justify-center shrink-0 cursor-pointer shadow-xs transition-colors"
+                    title="নতুন মাছের প্রজাতি যোগ করুন"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
 
@@ -2232,7 +2307,7 @@ export default function FishFarmingPage() {
           MODAL 6: CREATE / EDIT POND MODAL
       ======================================================== */}
       {isPondModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 max-h-[90vh] flex flex-col justify-between">
             <div className="bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] p-4 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -2522,6 +2597,93 @@ export default function FishFarmingPage() {
           </div>
         </div>
       )}
+      {/* ========================================================
+          MODAL 6C: ADD NEW FISH SPECIES MODAL
+      ======================================================== */}
+      {isSpeciesModalOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 max-h-[90vh] flex flex-col">
+            <div className="bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] p-4 text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <Fish className="w-5 h-5 text-emerald-200" />
+                <h3 className="font-bold text-sm">নতুন মাছের প্রজাতি যোগ (Add Fish Species)</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSpeciesModalOpen(false)}
+                className="w-7 h-7 rounded-full bg-[#dc2626] hover:bg-red-700 text-white flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateSpecies} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+              <div className="p-5 overflow-y-auto flex-1 min-h-0 space-y-4 text-xs">
+                <div>
+                  <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">
+                    মাছের প্রজাতির নাম <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="যেমন: রুই (Labeo rohita), পাবদা, শিং"
+                    value={newSpeciesName}
+                    onChange={(e) => setNewSpeciesName(e.target.value)}
+                    className="h-[42px] w-full px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-white font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">
+                    বৈজ্ঞানিক নাম (ঐচ্ছিক)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="যেমন: Labeo rohita"
+                    value={newSpeciesScientific}
+                    onChange={(e) => setNewSpeciesScientific(e.target.value)}
+                    className="h-[42px] w-full px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">
+                    গড় চাষের মেয়াদ (দিন)
+                  </label>
+                  <input
+                    type="number"
+                    min="30"
+                    max="730"
+                    value={newSpeciesCultureDays}
+                    onChange={(e) => setNewSpeciesCultureDays(e.target.value)}
+                    className="h-[42px] w-full px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-white font-bold focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div className="shrink-0 bg-slate-50 dark:bg-[#1e293b] px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2.5 z-10">
+                <button
+                  type="button"
+                  disabled={savingSpecies}
+                  onClick={() => setIsSpeciesModalOpen(false)}
+                  className="h-[38px] px-4 rounded-xl bg-[#dc2626] hover:bg-red-700 text-white font-semibold text-xs transition-colors cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingSpecies}
+                  className="h-[38px] px-5 rounded-xl bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] hover:from-[#0f3d21] hover:to-[#14532d] text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
+                >
+                  {savingSpecies && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>প্রজাতি সেভ করুন</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* View Batch Details Modal */}
       {viewBatch && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">

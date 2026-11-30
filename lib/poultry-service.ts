@@ -571,10 +571,16 @@ export function computeThreeStagePoultryMetrics(
   const s2Max = stageConfig?.stage2MaxDays ?? DEFAULT_STAGE_AGE_CONFIG.stage2MaxDays;
   const stage2Span = Math.max(1, s2Max - s1Max);
 
+  const formatGrams = (g: number) =>
+    g >= 1000 ? `${(g / 1000).toFixed(2)} কেজি` : `${Math.round(g)} গ্রাম`;
+
   // Stage 1: 0 - s1Max days -> বাচ্চা মুরগি
   if (safeDays <= s1Max) {
     const baseG = initWeightNum && initWeightNum > 0 && initWeightNum < 500 ? initWeightNum : 45;
-    const estGrams = Math.round(baseG + safeDays * ((420 - baseG) / Math.max(1, s1Max + 1)));
+    const estGrams =
+      stageConfig?.customWeightsEnabled && stageConfig.stage1WeightG > 0
+        ? Math.round(stageConfig.stage1WeightG)
+        : Math.round(baseG + safeDays * ((420 - baseG) / Math.max(1, s1Max + 1)));
     return {
       age_stage: 1 as const,
       age_stage_label: "১ম ধাপ (বাচ্চা)",
@@ -582,13 +588,16 @@ export function computeThreeStagePoultryMetrics(
       medium_birds: 0,
       adult_birds: 0,
       avg_weight_g: estGrams,
-      avg_weight_display: `${estGrams} গ্রাম`,
+      avg_weight_display: formatGrams(estGrams),
     };
   }
 
   // Stage 2: (s1Max + 1) - s2Max days -> মাঝারি মুরগি
   if (safeDays <= s2Max) {
-    const estGrams = Math.round(500 + ((safeDays - (s1Max + 1)) / stage2Span) * 850);
+    const estGrams =
+      stageConfig?.customWeightsEnabled && stageConfig.stage2WeightG > 0
+        ? Math.round(stageConfig.stage2WeightG)
+        : Math.round(500 + ((safeDays - (s1Max + 1)) / stage2Span) * 850);
     return {
       age_stage: 2 as const,
       age_stage_label: "২য় ধাপ (মাঝারি)",
@@ -596,21 +605,23 @@ export function computeThreeStagePoultryMetrics(
       medium_birds: birds,
       adult_birds: 0,
       avg_weight_g: estGrams,
-      avg_weight_display:
-        estGrams >= 1000 ? `${(estGrams / 1000).toFixed(2)} কেজি` : `${estGrams} গ্রাম`,
+      avg_weight_display: formatGrams(estGrams),
     };
   }
 
   // Stage 3: >= s2Max + 1 days -> বড় মুরগি (মাঝারি becomes 0!)
-  const estKg = Math.min(2.1, 1.45 + ((safeDays - (s2Max + 1)) / 150) * 0.55);
+  const estGrams =
+    stageConfig?.customWeightsEnabled && stageConfig.stage3WeightG > 0
+      ? Math.round(stageConfig.stage3WeightG)
+      : Math.round(Math.min(2.1, 1.45 + ((safeDays - (s2Max + 1)) / 150) * 0.55) * 1000);
   return {
     age_stage: 3 as const,
     age_stage_label: "৩য় ধাপ (বড় মুরগি)",
     chick_birds: 0,
     medium_birds: 0,
     adult_birds: birds,
-    avg_weight_g: Math.round(estKg * 1000),
-    avg_weight_display: `${estKg.toFixed(2)} কেজি`,
+    avg_weight_g: estGrams,
+    avg_weight_display: formatGrams(estGrams),
   };
 }
 

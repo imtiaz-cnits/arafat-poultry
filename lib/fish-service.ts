@@ -649,18 +649,27 @@ export function computeThreeStageFishMetrics(
     age_stage_label = "১ম ধাপ (পোনা)";
     pona_fish = fish;
     const baseG = initWeightNum && initWeightNum > 0 && initWeightNum < 200 ? initWeightNum : 20;
-    estGrams = Math.round(baseG + safeDays * ((190 - baseG) / Math.max(1, s1Max + 1)));
+    estGrams =
+      stageConfig?.customWeightsEnabled && stageConfig.stage1WeightG > 0
+        ? Math.round(stageConfig.stage1WeightG)
+        : Math.round(baseG + safeDays * ((190 - baseG) / Math.max(1, s1Max + 1)));
   } else if (safeDays <= s2Max) {
     age_stage = 2;
     age_stage_label = "২য় ধাপ (মাঝারি)";
     medium_fish = fish;
-    estGrams = Math.round(250 + ((safeDays - (s1Max + 1)) / stage2Span) * 600);
+    estGrams =
+      stageConfig?.customWeightsEnabled && stageConfig.stage2WeightG > 0
+        ? Math.round(stageConfig.stage2WeightG)
+        : Math.round(250 + ((safeDays - (s1Max + 1)) / stage2Span) * 600);
   } else {
     age_stage = 3;
     age_stage_label = "৩য় ধাপ (বড় মাছ)";
     large_fish = fish;
     const estKg = Math.min(2.2, 1.05 + ((safeDays - (s2Max + 1)) / 150) * 1.15);
-    estGrams = Math.round(estKg * 1000);
+    estGrams =
+      stageConfig?.customWeightsEnabled && stageConfig.stage3WeightG > 0
+        ? Math.round(stageConfig.stage3WeightG)
+        : Math.round(estKg * 1000);
   }
 
   if (manualWeightNum && manualWeightNum > 0) {
