@@ -755,7 +755,7 @@ export default function InventoryPage() {
                   onChange={(val) => setAdjustReason(String(val))}
                   options={[
                     { value: "ফিজিক্যাল স্টক গণনা ও সমন্বয়", label: "ফিজিক্যাল স্টক গণনা ও সমন্বয় (Physical Recount)" },
-                    { value: "ভাঙা / অপচয় / নষ্ট ডিম বা মাছ", label: "ভাঙা / অপচয় / নষ্ট ডিম বা মাছ (Damage / Spoilage)" },
+                    { value: "ক্ষতি / অপচয় সমন্বয়", label: "ক্ষতি / অপচয় সমন্বয় (Damage / Spoilage)" },
                     { value: "অভ্যন্তরীণ খামার ব্যবহার", label: "অভ্যন্তরীণ খামার ব্যবহার (Internal Farm Issue)" },
                     { value: "সরবরাহকারী রিপ্লেসমেন্ট", label: "সরবরাহকারী রিপ্লেসমেন্ট (Supplier Replacement)" },
                     { value: "অন্যান্য সমন্বয়", label: "অন্যান্য সমন্বয় (Other Adjustment)" },

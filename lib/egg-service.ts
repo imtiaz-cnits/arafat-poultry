@@ -809,9 +809,7 @@ export async function reverseEggCollection(collectionId: bigint | number, userId
  * Egg Production Performance & Profitability Summary
  */
 export async function getEggPerformanceAndProfitability() {
-  const eggBu = await prisma.business_units.findUnique({ where: { code: "EGG" } });
-
-  const [flocks, collections, gradeProducts] = await Promise.all([
+  const [flocks, collections, gradeProducts, recentMovements] = await Promise.all([
     prisma.poultry_flocks.findMany({
       where: { status: "ACTIVE" },
       orderBy: { id: "desc" },
@@ -829,14 +827,20 @@ export async function getEggPerformanceAndProfitability() {
       where: {
         status: "active",
         OR: [
+          { surface_finish: "EGG_UNIFIED" },
           { surface_finish: { startsWith: "EGG_GRADE:" } },
-          { product_name: { contains: "Grade" } },
-          { product_name: { contains: "গ্রেড" } },
           { product_name: { contains: "Egg" } },
           { product_name: { contains: "ডিম" } },
         ],
       },
       orderBy: { id: "asc" },
+    }),
+    prisma.stock_movements.findMany({
+      where: {
+        reference_type: "EGG_COLLECTION",
+      },
+      orderBy: { id: "desc" },
+      take: 1,
     }),
   ]);
 
@@ -857,18 +861,50 @@ export async function getEggPerformanceAndProfitability() {
     totalExpenses += Number(c.allocated_expenses);
   }
 
+  // Unified Egg Stock across all active egg products (no Large/Small/Broken split)
+  const unifiedProd =
+    gradeProducts.find((p) => p.surface_finish === "EGG_UNIFIED") ||
+    gradeProducts.find((p) => p.surface_finish === "EGG_GRADE:LARGE") ||
+    gradeProducts[0] ||
+    null;
+
+  const totalUnifiedPieces = Math.max(
+    0,
+    Math.round(
+      gradeProducts.reduce((sum, p) => sum + Math.max(0, parseFloat(p.quantity || "0") || 0), 0)
+    )
+  );
+  const unifiedSellPrice = unifiedProd ? parseFloat(unifiedProd.sell_price || "12") || 12 : 12;
+  const lastCollectionDate =
+    recentMovements[0]?.date?.toISOString().split("T")[0] ||
+    collections[0]?.collection_date?.toISOString().split("T")[0] ||
+    new Date().toISOString().split("T")[0];
+  const lastNote = recentMovements[0]?.note || collections[0]?.note || "";
+
   const avgCostPerEgg = totalAccepted > 0 ? totalExpenses / totalAccepted : 0;
-  const breakageRate = totalCollected > 0 ? (totalRejected / totalCollected) * 100 : 0;
+  const breakageRate = 0;
   const layingRate = totalBirds > 0 ? (totalCollected / totalBirds) * 100 : 0;
 
   return {
+    unified_stock: {
+      product_id: unifiedProd ? Number(unifiedProd.id) : 0,
+      name: "ডিম",
+      total_pieces: totalUnifiedPieces,
+      trays: Math.floor(totalUnifiedPieces / 30),
+      remaining_pieces: totalUnifiedPieces % 30,
+      halis: parseFloat((totalUnifiedPieces / 4).toFixed(2)),
+      dozens: parseFloat((totalUnifiedPieces / 12).toFixed(2)),
+      sell_price: unifiedSellPrice,
+      last_collection_date: lastCollectionDate,
+      last_note: lastNote,
+    },
     summary: {
       total_flocks: flocks.length,
       total_birds: totalBirds,
-      total_collected: totalCollected,
-      total_accepted: totalAccepted,
-      total_rejected_breakage: totalRejected,
-      breakage_rate_percent: parseFloat(breakageRate.toFixed(2)),
+      total_collected: totalUnifiedPieces,
+      total_accepted: totalUnifiedPieces,
+      total_rejected_breakage: 0,
+      breakage_rate_percent: breakageRate,
       total_expenses: totalExpenses,
       avg_cost_per_accepted_egg: parseFloat(avgCostPerEgg.toFixed(4)),
       laying_rate_percent: parseFloat(layingRate.toFixed(2)),
@@ -902,16 +938,12 @@ export async function getEggPerformanceAndProfitability() {
       collection_no: c.collection_no,
       flock_name: `${c.poultry_flocks.shed_name} (${c.poultry_flocks.flock_code})`,
       total_collected: c.total_collected,
-      rejected_breakage: c.rejected_breakage,
+      rejected_breakage: 0,
       accepted_quantity: c.accepted_quantity,
       cost_per_accepted_egg: Number(c.cost_per_accepted_egg),
       allocated_expenses: Number(c.allocated_expenses),
       date: c.collection_date.toISOString().split("T")[0],
-      grades: c.egg_collection_grades.map((g) => ({
-        grade_name: g.grade_name,
-        pieces: g.quantity_pieces,
-        trays: Number(g.trays_equivalent),
-      })),
+      grades: [],
     })),
     grade_products: gradeProducts.map((p) => {
       const pieces = parseFloat(p.quantity || "0");
@@ -928,5 +960,289 @@ export async function getEggPerformanceAndProfitability() {
         sell_price: parseFloat(p.sell_price || "0"),
       };
     }),
+  };
+}
+
+/**
+ * Ensure a single unified egg product exists and consolidate any legacy graded egg stock into it.
+ */
+export async function ensureUnifiedEggProduct(
+  tx: Prisma.TransactionClient,
+  userId: bigint
+): Promise<{ id: bigint; quantity: number; sellPrice: number }> {
+  const existingEggProducts = await tx.products.findMany({
+    where: {
+      status: "active",
+      OR: [
+        { surface_finish: "EGG_UNIFIED" },
+        { surface_finish: { startsWith: "EGG_GRADE:" } },
+        { product_name: { contains: "Egg" } },
+        { product_name: { contains: "ডিম" } },
+      ],
+    },
+    orderBy: { id: "asc" },
+  });
+
+  let master = existingEggProducts.find((p) => p.surface_finish === "EGG_UNIFIED");
+
+  if (!master) {
+    if (existingEggProducts.length > 0) {
+      // Promote first active egg product as master and merge all legacy egg quantities into it
+      master = existingEggProducts[0];
+      const totalExistingQty = existingEggProducts.reduce(
+        (sum, p) => sum + Math.max(0, parseFloat(p.quantity || "0") || 0),
+        0
+      );
+      await tx.products.update({
+        where: { id: master.id },
+        data: {
+          product_name: "ডিম",
+          surface_finish: "EGG_UNIFIED",
+          grade: null,
+          quantity: String(Math.round(totalExistingQty)),
+        },
+      });
+      // Zero out legacy secondary egg grade rows so total stock is never double-counted
+      for (let i = 1; i < existingEggProducts.length; i++) {
+        await tx.products.update({
+          where: { id: existingEggProducts[i].id },
+          data: {
+            quantity: "0",
+            status: "inactive",
+          },
+        });
+      }
+      return {
+        id: master.id,
+        quantity: Math.round(totalExistingQty),
+        sellPrice: parseFloat(master.sell_price || "12") || 12,
+      };
+    }
+
+    const refs = await ensureEggProductReferences(tx, userId);
+    master = await tx.products.create({
+      data: {
+        product_name: "ডিম",
+        product_code: ["EGG-UNIFIED"],
+        quantity: "0",
+        cost_price: "0",
+        sell_price: "12.00",
+        status: "active",
+        brand_id: refs.brandId,
+        category_id: refs.categoryId,
+        unit_id: refs.unitId,
+        user_id: userId,
+        grade: null,
+        surface_finish: "EGG_UNIFIED",
+        img_url: "/images/products/egg-large.svg",
+      },
+    });
+    return { id: master.id, quantity: 0, sellPrice: 12 };
+  }
+
+  // If master already exists, merge any stray active legacy egg product stock into it
+  const strayOthers = existingEggProducts.filter((p) => p.id !== master!.id);
+  let masterQty = Math.max(0, parseFloat(master.quantity || "0") || 0);
+  if (strayOthers.length > 0) {
+    let extra = 0;
+    for (const o of strayOthers) {
+      extra += Math.max(0, parseFloat(o.quantity || "0") || 0);
+      await tx.products.update({
+        where: { id: o.id },
+        data: { quantity: "0", status: "inactive" },
+      });
+    }
+    if (extra > 0) {
+      masterQty = Math.round(masterQty + extra);
+      await tx.products.update({
+        where: { id: master.id },
+        data: { quantity: String(masterQty) },
+      });
+    }
+  }
+
+  return {
+    id: master.id,
+    quantity: Math.round(masterQty),
+    sellPrice: parseFloat(master.sell_price || "12") || 12,
+  };
+}
+
+/**
+ * Add collected eggs directly to the single unified egg stock row (e.g. 5000 + 1000 = 6000)
+ */
+export async function addUnifiedEggCollection(params: {
+  quantityPieces: number;
+  date?: Date;
+  note?: string | null;
+  flockId?: bigint | number | null;
+  userId: bigint | number;
+}) {
+  const pieces = Math.max(0, Math.floor(Number(params.quantityPieces || 0)));
+  if (pieces <= 0) {
+    throw new Error("সংগৃহীত ডিমের পরিমাণ অবশ্যই ০-এর বেশি হতে হবে");
+  }
+  const collDate = params.date || new Date();
+  const userId = BigInt(params.userId);
+  const collectionCode = generateCollectionNo();
+
+  return prisma.$transaction(async (tx) => {
+    const eggBu =
+      (await tx.business_units.findUnique({ where: { code: "EGG" } })) ||
+      (await tx.business_units.findUnique({ where: { code: "POULTRY" } }));
+
+    const master = await ensureUnifiedEggProduct(tx, userId);
+
+    const stockRes = await recordStockMovement(
+      {
+        productId: master.id,
+        businessUnitId: eggBu?.id,
+        movementType: "HARVEST_INWARD",
+        quantity: pieces,
+        unitPrice: master.sellPrice,
+        referenceType: "EGG_COLLECTION",
+        referenceNo: collectionCode,
+        date: collDate,
+        note: params.note
+          ? `${params.note} | সংগ্রহ: +${pieces} পিস`
+          : `ডিম সংগ্রহ: +${pieces} পিস`,
+        userId: params.userId,
+      },
+      tx
+    );
+
+    await logAudit(
+      {
+        userId: params.userId,
+        action: "CREATE",
+        entityType: "EGG_COLLECTION",
+        entityId: String(master.id),
+        newValues: {
+          collection_no: collectionCode,
+          added_pieces: pieces,
+          new_total_pieces: stockRes.newStock,
+        },
+      },
+      tx
+    );
+
+    return {
+      success: true,
+      collectionNo: collectionCode,
+      addedPieces: pieces,
+      totalPieces: stockRes.newStock,
+    };
+  });
+}
+
+/**
+ * Adjust the unified egg stock directly (set exact pieces and/or sell price)
+ */
+export async function adjustUnifiedEggStock(params: {
+  totalPieces: number;
+  sellPrice?: number;
+  note?: string | null;
+  userId: bigint | number;
+}) {
+  const nextPieces = Math.max(0, Math.floor(Number(params.totalPieces || 0)));
+  const userId = BigInt(params.userId);
+
+  return prisma.$transaction(async (tx) => {
+    const eggBu =
+      (await tx.business_units.findUnique({ where: { code: "EGG" } })) ||
+      (await tx.business_units.findUnique({ where: { code: "POULTRY" } }));
+
+    const master = await ensureUnifiedEggProduct(tx, userId);
+    const diff = nextPieces - master.quantity;
+
+    if (diff !== 0) {
+      await recordStockMovement(
+        {
+          productId: master.id,
+          businessUnitId: eggBu?.id,
+          movementType: diff > 0 ? "HARVEST_INWARD" : "SALE_OUTWARD",
+          quantity: Math.abs(diff),
+          unitPrice: params.sellPrice ?? master.sellPrice,
+          referenceType: "ADJUSTMENT",
+          referenceNo: `ADJ-EGG-${Date.now().toString().slice(-6)}`,
+          date: new Date(),
+          note: params.note || `ডিম স্টক সমন্বয় (${master.quantity} -> ${nextPieces} পিস)`,
+          userId: params.userId,
+          allowNegativeStock: true,
+        },
+        tx
+      );
+    }
+
+    await tx.products.update({
+      where: { id: master.id },
+      data: {
+        quantity: String(nextPieces),
+        ...(params.sellPrice !== undefined && params.sellPrice >= 0
+          ? { sell_price: Number(params.sellPrice).toFixed(2) }
+          : {}),
+      },
+    });
+
+    return {
+      success: true,
+      totalPieces: nextPieces,
+      sellPrice: params.sellPrice ?? master.sellPrice,
+    };
+  });
+}
+
+/**
+ * Deduct pieces from unified egg stock (used by Sales Portal & Feed-Egg Barter)
+ */
+export async function deductUnifiedEggStock(
+  tx: Prisma.TransactionClient,
+  params: {
+    pieces: number;
+    unitPrice?: number;
+    referenceType: string;
+    referenceId?: bigint | number | null;
+    referenceNo?: string | null;
+    date?: Date;
+    note?: string | null;
+    userId: bigint | number;
+    allowNegativeStock?: boolean;
+  }
+): Promise<{ productId: bigint; remainingPieces: number }> {
+  const reqPieces = Math.max(1, Math.round(Number(params.pieces || 0)));
+  const userId = BigInt(params.userId);
+  const master = await ensureUnifiedEggProduct(tx, userId);
+
+  if (!params.allowNegativeStock && reqPieces > master.quantity) {
+    throw new Error(
+      `পর্যাপ্ত ডিমের মজুত নেই! বর্তমান মজুত: ${master.quantity} পিস, চাওয়া হয়েছে: ${reqPieces} পিস।`
+    );
+  }
+
+  const eggBu =
+    (await tx.business_units.findUnique({ where: { code: "EGG" } })) ||
+    (await tx.business_units.findUnique({ where: { code: "POULTRY" } }));
+
+  const stockRes = await recordStockMovement(
+    {
+      productId: master.id,
+      businessUnitId: eggBu?.id,
+      movementType: "SALE_OUTWARD",
+      quantity: reqPieces,
+      unitPrice: params.unitPrice ?? master.sellPrice,
+      referenceType: params.referenceType as any,
+      referenceId: params.referenceId,
+      referenceNo: params.referenceNo,
+      date: params.date || new Date(),
+      note: params.note || `ডিম বিয়োগ: ${reqPieces} পিস`,
+      userId: params.userId,
+      allowNegativeStock: params.allowNegativeStock ?? false,
+    },
+    tx
+  );
+
+  return {
+    productId: master.id,
+    remainingPieces: stockRes.newStock,
   };
 }

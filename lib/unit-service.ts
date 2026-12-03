@@ -98,14 +98,24 @@ export function convertFeedKgToBags(totalKg: number, bagWeightKg: number): {
 }
 
 /**
- * Fish & Product Weight Conversions (1 kg = 1000 grams)
+ * Fish & Product Weight Conversions (1 kg = 1000 grams, 1 Mon = 40 kg)
  */
+export const KG_PER_MON = 40;
+
 export function convertWeightKgToGram(kg: number): number {
   return Math.max(0, kg) * 1000;
 }
 
 export function convertWeightGramToKg(gram: number): number {
   return Math.max(0, gram) / 1000;
+}
+
+export function convertWeightMonToKg(mon: number): number {
+  return Math.max(0, mon) * KG_PER_MON;
+}
+
+export function convertWeightKgToMon(kg: number): number {
+  return parseFloat((Math.max(0, kg) / KG_PER_MON).toFixed(3));
 }
 
 /**

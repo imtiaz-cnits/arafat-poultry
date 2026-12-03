@@ -50,27 +50,8 @@ export function QuickProductModal({
   // Initialize and reset whenever modal opens
   useEffect(() => {
     if (isOpen) {
-      const defaultCat =
-        categories.find(
-          (c) =>
-            c.category_name?.toLowerCase().includes("tile") ||
-            c.category_name?.toLowerCase().includes("টাইল")
-        ) || categories[0];
-
-      const isTile = Boolean(
-        defaultCat?.category_name &&
-          (defaultCat.category_name.toLowerCase().includes("tile") ||
-            defaultCat.category_name.toLowerCase().includes("টাইল"))
-      );
-
-      let defaultUnitId = "";
-      if (isTile) {
-        const boxUnit = units.find((u) => u.unit_name?.toLowerCase() === "box");
-        if (boxUnit) defaultUnitId = String(boxUnit.id);
-      }
-      if (!defaultUnitId && units[0]?.id) {
-        defaultUnitId = String(units[0].id);
-      }
+      const defaultCat = categories[0];
+      const defaultUnitId = units[0]?.id ? String(units[0].id) : "";
 
       setFormData({
         product_name: "",
@@ -93,12 +74,7 @@ export function QuickProductModal({
 
   if (!isOpen) return null;
 
-  const selectedCategory = categories.find((c) => String(c.id) === String(formData.category_id));
-  const isTilesCategory = Boolean(
-    selectedCategory?.category_name &&
-      (selectedCategory.category_name.toLowerCase().includes("tile") ||
-        selectedCategory.category_name.toLowerCase().includes("টাইল"))
-  );
+  const isTilesCategory = false;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -198,7 +174,7 @@ export function QuickProductModal({
                 required
                 value={formData.product_name}
                 onChange={(e) => setFormData({ ...formData, product_name: e.target.value })}
-                placeholder="e.g. Fresh Ceramics 60x60 Floor Tiles"
+                placeholder="যেমন: লেয়ার ফিড ৫০ কেজি / তাজা ডিম / রুই মাছ"
                 className="w-full h-[42px] px-3.5 rounded-xl bg-white dark:bg-slate-800/90 text-xs text-slate-800 dark:text-white border-[1.5px] border-[#cbd5e1] dark:border-[#334155] focus:outline-none focus:border-emerald-600"
               />
             </div>
@@ -213,24 +189,9 @@ export function QuickProductModal({
                   options={categories.map((c) => ({ value: c.id, label: c.category_name }))}
                   value={formData.category_id}
                   onChange={(val) => {
-                    const newCatId = String(val);
-                    const catObj = categories.find((c) => String(c.id) === newCatId);
-                    const isTile = Boolean(
-                      catObj?.category_name &&
-                        (catObj.category_name.toLowerCase().includes("tile") ||
-                          catObj.category_name.toLowerCase().includes("টাইল"))
-                    );
-
-                    let newUnitId = formData.unit_id;
-                    if (isTile && !newUnitId) {
-                      const boxUnit = units.find((u) => u.unit_name?.toLowerCase() === "box");
-                      if (boxUnit) newUnitId = String(boxUnit.id);
-                    }
-
                     setFormData({
                       ...formData,
-                      category_id: newCatId,
-                      unit_id: newUnitId,
+                      category_id: String(val),
                     });
                   }}
                   placeholder="Select Category"
@@ -328,175 +289,6 @@ export function QuickProductModal({
                 </p>
               </div>
             </div>
-
-            {/* Tiles Specifications & Packaging Section - STRICTLY VISIBLE ONLY FOR TILES */}
-            {isTilesCategory && (
-              <div className="border border-rose-200 dark:border-rose-950/70 rounded-2xl p-4 bg-gradient-to-br from-rose-50/50 via-white to-slate-50/50 dark:from-rose-950/20 dark:via-slate-900 dark:to-slate-900/60 space-y-3.5 animate-in fade-in duration-200">
-                <div className="flex items-center justify-between pb-2 border-b border-rose-100 dark:border-slate-800">
-                  <div className="flex items-center gap-2">
-                    <div className="w-6 h-6 rounded-lg bg-rose-600 text-white flex items-center justify-center">
-                      <Layers className="w-3.5 h-3.5" />
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-extrabold text-slate-800 dark:text-white leading-tight">
-                        Tiles Specifications & Packaging Calculator
-                      </h4>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        For Tiles items: Size, Box to Sq.Ft conversion, Grade & Surface Finish
-                      </p>
-                    </div>
-                  </div>
-                  {formData.tile_size && (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900">
-                      Tiles Mode Active
-                    </span>
-                  )}
-                </div>
-
-                {/* Popular Size Pills */}
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Tile Dimensions / Size (Quick Pick)
-                  </label>
-                  <div className="flex flex-wrap gap-1.5 mb-2">
-                    {POPULAR_TILE_SIZES.map((size) => (
-                      <button
-                        key={size.value}
-                        type="button"
-                        onClick={() => {
-                          setFormData({
-                            ...formData,
-                            tile_size: size.value,
-                            sqft_per_box: size.defaultSqftPerBox ? String(size.defaultSqftPerBox) : formData.sqft_per_box,
-                            pcs_per_box: size.defaultPcsPerBox ? String(size.defaultPcsPerBox) : formData.pcs_per_box,
-                          });
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${
-                          formData.tile_size === size.value
-                            ? "bg-rose-600 text-white border-rose-700 shadow-xs"
-                            : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-[#cbd5e1] dark:border-[#334155] hover:border-emerald-500"
-                        }`}
-                      >
-                        {size.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <input
-                    type="text"
-                    value={formData.tile_size}
-                    onChange={(e) => {
-                      const newSize = e.target.value;
-                      const pcs = parseFloat(formData.pcs_per_box || "0");
-                      const autoSqft = autoCalculateSqftPerBox(newSize, pcs);
-                      setFormData({
-                        ...formData,
-                        tile_size: newSize,
-                        ...(autoSqft !== null ? { sqft_per_box: String(autoSqft) } : {}),
-                      });
-                    }}
-                    placeholder="Or enter custom size (e.g. 8/12, 12x24, 10.5/24)"
-                    className="w-full h-[38px] px-3 rounded-xl bg-white dark:bg-slate-800/90 text-xs text-slate-800 dark:text-white border-[1.5px] border-[#cbd5e1] dark:border-[#334155] focus:outline-none focus:border-emerald-600 font-medium"
-                  />
-                </div>
-
-                {/* Box Packaging & Conversion Fields */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Sq.Ft per Box (বক্সে মোট স্কয়ার ফিট)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.001"
-                      min="0"
-                      value={formData.sqft_per_box}
-                      onChange={(e) => setFormData({ ...formData, sqft_per_box: e.target.value })}
-                      placeholder="e.g. 16.66 or 16.0"
-                      className="w-full h-[40px] px-3.5 rounded-xl bg-white dark:bg-slate-800/90 text-xs font-bold text-rose-700 dark:text-rose-400 border-[1.5px] border-[#cbd5e1] dark:border-[#334155] focus:outline-none focus:border-emerald-600"
-                    />
-                    <p className="text-[10px] text-slate-400 mt-0.5">
-                      Required for live POS Box ⇄ Sq.Ft billing conversion.
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Pieces per Box (বক্সে মোট পিস)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={formData.pcs_per_box}
-                      onChange={(e) => {
-                        const newPcs = e.target.value;
-                        const pcsNum = parseFloat(newPcs || "0");
-                        const autoSqft = autoCalculateSqftPerBox(formData.tile_size, pcsNum);
-                        setFormData({
-                          ...formData,
-                          pcs_per_box: newPcs,
-                          ...(autoSqft !== null ? { sqft_per_box: String(autoSqft) } : {}),
-                        });
-                      }}
-                      placeholder="e.g. 25, 11, 10, 8, 4"
-                      className="w-full h-[40px] px-3.5 rounded-xl bg-white dark:bg-slate-800/90 text-xs font-bold text-slate-800 dark:text-white border-[1.5px] border-[#cbd5e1] dark:border-[#334155] focus:outline-none focus:border-emerald-600"
-                    />
-                    <p className="text-[10px] text-slate-400 mt-0.5">
-                      Useful for loose piece calculations.
-                    </p>
-                  </div>
-                </div>
-
-                {/* Grade & Surface Finish */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Tiles Grade / Quality
-                    </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {TILE_GRADES.map((g) => (
-                        <button
-                          key={g.value}
-                          type="button"
-                          onClick={() => setFormData({ ...formData, grade: formData.grade === g.value ? "" : g.value })}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${
-                            formData.grade === g.value
-                              ? "bg-rose-600 text-white border-rose-700 shadow-xs"
-                              : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-[#cbd5e1] dark:border-[#334155] hover:border-emerald-500"
-                          }`}
-                        >
-                          {g.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Surface Finish
-                    </label>
-                    <CustomSelect
-                      options={SURFACE_FINISHES.map((f) => ({ value: f, label: f }))}
-                      value={formData.surface_finish}
-                      onChange={(val) => setFormData({ ...formData, surface_finish: String(val) })}
-                      placeholder="Select Surface Finish (Optional)"
-                    />
-                  </div>
-                </div>
-
-                {/* Live Packaging Badge */}
-                {formData.sqft_per_box && (
-                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300 text-xs font-bold flex items-center justify-between">
-                    <span>📦 1 Box = {formData.sqft_per_box} Sq.Ft {formData.pcs_per_box ? `(${formData.pcs_per_box} Pcs)` : ""}</span>
-                    {formData.sell_price && Number(formData.sqft_per_box) > 0 && (
-                      <span className="text-[11px] font-black">
-                        Rate: ৳{(Number(formData.sell_price) / Number(formData.sqft_per_box)).toFixed(2)} / Sq.Ft
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
           {/* Modal Footer (Rule 6.4) - Fixed at bottom outside the scroll area */}

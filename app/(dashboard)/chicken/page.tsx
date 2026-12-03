@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useMemo } from "react";
+import { useRouter } from "next/navigation";
 import {
   Egg,
   Plus,
@@ -24,6 +25,7 @@ import {
   Pencil,
   Tag,
   Truck,
+  ShoppingCart,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomDatePicker, CustomSelect, useToast, Pagination, PageSkeleton, DeleteConfirmModal } from "@/components/ui";
@@ -68,10 +70,12 @@ interface Flock {
 }
 
 export default function ChickenManagementPage() {
+  const router = useRouter();
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [flocks, setFlocks] = useState<Flock[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
+  const [stockFilter, setStockFilter] = useState<"ALL" | "SELLABLE">("ALL");
   const [suppliers, setSuppliers] = useState<Array<{ id: number; name: string }>>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -339,17 +343,21 @@ export default function ChickenManagementPage() {
     loadData();
   }, []);
 
-  // Filtered flocks
+  // Filtered flocks (supports ALL or SELLABLE stock filter)
   const filteredFlocks = useMemo(() => {
-    if (!searchTerm.trim()) return flocks;
+    let list = flocks;
+    if (stockFilter === "SELLABLE") {
+      list = list.filter((f) => (f.age_stage ? f.age_stage >= 2 : (f.age_total_days ?? 0) >= 45));
+    }
+    if (!searchTerm.trim()) return list;
     const term = searchTerm.toLowerCase();
-    return flocks.filter(
+    return list.filter(
       (f) =>
         f.flock_code.toLowerCase().includes(term) ||
         f.shed_name.toLowerCase().includes(term) ||
         f.breed.toLowerCase().includes(term)
     );
-  }, [flocks, searchTerm]);
+  }, [flocks, searchTerm, stockFilter]);
 
   // Overall KPIs
   const totalLiveBirds = flocks.reduce((sum, f) => sum + (f.current_birds || 0), 0);
@@ -579,6 +587,37 @@ export default function ChickenManagementPage() {
             onUpdated={loadData}
             triggerClassName="h-[38px]"
           />
+
+          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setStockFilter("ALL");
+                setCurrentPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                stockFilter === "ALL"
+                  ? "bg-[#166534] text-white shadow-xs"
+                  : "text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700"
+              }`}
+            >
+              সব শেড ({flocks.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStockFilter("SELLABLE");
+                setCurrentPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                stockFilter === "SELLABLE"
+                  ? "bg-[#166534] text-white shadow-xs"
+                  : "text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700"
+              }`}
+            >
+              বিক্রয়যোগ্য স্টক ({flocks.filter((f) => (f.age_stage ? f.age_stage >= 2 : (f.age_total_days ?? 0) >= 45)).length})
+            </button>
+          </div>
         </div>
 
         <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">
@@ -795,6 +834,17 @@ export default function ChickenManagementPage() {
                               <HeartCrack className="w-3.5 h-3.5" />
                               <span>মৃত্যু</span>
                             </button>
+                            {stage >= 2 && (
+                              <button
+                                type="button"
+                                onClick={() => router.push("/sales-portal?tab=POULTRY")}
+                                className="h-7 px-2 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+                                title="বিক্রয় পোর্টালে মুরগি বিক্রি করুন"
+                              >
+                                <ShoppingCart className="w-3 h-3" />
+                                <span>বিক্রি</span>
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -802,6 +852,97 @@ export default function ChickenManagementPage() {
                   })
               )}
             </tbody>
+            {!loading && filteredFlocks.length > 0 && (() => {
+              const totals = filteredFlocks.reduce(
+                (acc, f) => {
+                  const feedRateG = f.daily_feed_rate_g || 120;
+                  const live = Number(f.current_birds ?? f.current_birds_count ?? 0);
+                  const totalDays = f.age_total_days ?? f.age_days ?? 0;
+                  const stage = f.age_stage || (totalDays >= 120 ? 3 : totalDays >= 45 ? 2 : 1);
+                  const chick = f.chick_birds ?? (stage === 1 ? live : 0);
+                  const medium = f.medium_birds ?? (stage === 2 ? live : 0);
+                  const adult = f.adult_birds ?? (stage === 3 ? live : 0);
+                  const soldM = Number(f.sold_medium_birds ?? 0);
+                  const soldL = Number(f.sold_large_birds ?? 0);
+                  const soldT = Number(f.sold_total_birds ?? soldM + soldL);
+                  const initial = Number(f.initial_chicks_count || f.current_birds || 0);
+                  const feedKg = Math.round(((f.current_birds || 0) * feedRateG) / 1000);
+                  const mort = Number(f.mortality_count || 0);
+
+                  acc.initial += initial;
+                  acc.chick += chick;
+                  acc.medium += medium;
+                  acc.adult += adult;
+                  acc.soldMedium += soldM;
+                  acc.soldLarge += soldL;
+                  acc.soldTotal += soldT;
+                  acc.live += live;
+                  acc.feedKg += feedKg;
+                  acc.mortality += mort;
+                  return acc;
+                },
+                {
+                  initial: 0,
+                  chick: 0,
+                  medium: 0,
+                  adult: 0,
+                  soldMedium: 0,
+                  soldLarge: 0,
+                  soldTotal: 0,
+                  live: 0,
+                  feedKg: 0,
+                  mortality: 0,
+                }
+              );
+              const mortPct = totals.initial > 0 ? ((totals.mortality / totals.initial) * 100).toFixed(1) : "0.0";
+
+              return (
+                <tfoot>
+                  <tr className="bg-emerald-50/90 dark:bg-emerald-950/40 border-t-2 border-emerald-200 dark:border-emerald-800/70 font-extrabold text-xs">
+                    <td colSpan={2} className="p-[10px] text-right text-[#166534] dark:text-emerald-400">
+                      সর্বমোট ({filteredFlocks.length} টি শেড):
+                    </td>
+                    <td className="p-[10px] text-center whitespace-nowrap text-slate-800 dark:text-slate-100">
+                      {totals.initial.toLocaleString("en-US")} পিস
+                    </td>
+                    <td className="p-[10px] text-center whitespace-nowrap text-amber-700 dark:text-amber-400">
+                      {totals.chick > 0 ? `${totals.chick.toLocaleString("en-US")} টি` : "0"}
+                    </td>
+                    <td className="p-[10px] text-center whitespace-nowrap text-sky-700 dark:text-sky-400">
+                      <div>{totals.medium > 0 ? `${totals.medium.toLocaleString("en-US")} টি` : "0"}</div>
+                      {totals.soldMedium > 0 && (
+                        <div className="text-[10px] text-rose-600 dark:text-rose-400 font-bold">
+                          বিক্রি: {totals.soldMedium.toLocaleString("en-US")} টি
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-[10px] text-center whitespace-nowrap text-orange-600 dark:text-orange-400">
+                      <div>{totals.adult > 0 ? `${totals.adult.toLocaleString("en-US")} টি` : "0"}</div>
+                      {totals.soldLarge > 0 && (
+                        <div className="text-[10px] text-rose-600 dark:text-rose-400 font-bold">
+                          বিক্রি: {totals.soldLarge.toLocaleString("en-US")} টি
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-[10px] text-center whitespace-nowrap text-emerald-800 dark:text-emerald-400">
+                      <div className="text-sm font-black">{totals.live.toLocaleString("en-US")} টি</div>
+                      <div className="text-[10px] text-sky-700 dark:text-sky-400 font-bold">
+                        মোট বিক্রি: {totals.soldTotal.toLocaleString("en-US")} টি
+                      </div>
+                    </td>
+                    <td className="p-[10px] text-center text-slate-400">—</td>
+                    <td className="p-[10px] text-center whitespace-nowrap text-amber-700 dark:text-amber-400">
+                      {totals.feedKg.toLocaleString("en-US")} কেজি
+                    </td>
+                    <td className="p-[10px] text-center whitespace-nowrap text-rose-600 dark:text-rose-400">
+                      <div>{totals.mortality.toLocaleString("en-US")} টি</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">{mortPct}%</div>
+                    </td>
+                    <td colSpan={2} className="p-[10px] text-center text-slate-400">—</td>
+                  </tr>
+                </tfoot>
+              );
+            })()}
           </table>
         </div>
 

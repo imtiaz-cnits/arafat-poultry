@@ -358,7 +358,7 @@ export default function CategoriesPage() {
                   required
                   value={formData.category_name}
                   onChange={(e) => setFormData({ ...formData, category_name: e.target.value })}
-                  placeholder="e.g. Tiles, Sanitary, Fittings"
+                  placeholder="যেমন: পোল্ট্রি ফিড, ডিম, মুরগি, মাছ"
                   className="w-full h-[42px] px-3.5 rounded-xl bg-white dark:bg-slate-800/90 text-xs text-slate-800 dark:text-white border-[1.5px] border-[#cbd5e1] dark:border-[#334155] focus:outline-none focus:border-emerald-600"
                 />
               </div>

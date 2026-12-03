@@ -56,7 +56,7 @@ function getProductCategoryType(p: { product_name?: string; category?: string })
 
 function getAllowedUnits(type: "EGGS" | "FISH" | "CHICKEN" | "FEED" | "OTHER", defaultUnit?: string): string[] {
   if (type === "EGGS") return ["পিস", "হালি", "খাঁচা"];
-  if (type === "FISH") return ["কেজি", "গ্রাম", "পিস"];
+  if (type === "FISH") return ["কেজি", "মণ", "গ্রাম", "পিস"];
   if (type === "CHICKEN") return ["পিস"];
   if (type === "FEED") return ["বস্তা", "কেজি", "গ্রাম"];
   return [defaultUnit || "Pcs"];
@@ -173,7 +173,7 @@ export default function PurchasesPage() {
       return ["পিস", "হালি", "খাঁচা"];
     }
     if (name.includes("mach") || name.includes("মাছ") || name.includes("fish") || cat.includes("fish") || cat.includes("মাছ")) {
-      return ["কেজি", "গ্রাম", "পিস"];
+      return ["কেজি", "মণ", "গ্রাম", "পিস"];
     }
     if (name.includes("murgi") || name.includes("মুরগি") || name.includes("chicken") || name.includes("বাচ্চা") || cat.includes("chicken") || cat.includes("মুরগি") || cat.includes("poultry")) {
       return ["পিস"];
@@ -977,20 +977,12 @@ export default function PurchasesPage() {
                       <div className="flex-1 min-w-0">
                         <CustomSelect
                           options={products.map((p) => {
-                            const isTile = Boolean(
-                              p.tile_size ||
-                              p.pcs_per_box ||
-                              (p.unit && p.unit.toLowerCase().includes("box")) ||
-                              (p.category && p.category.toLowerCase().includes("tile"))
-                            );
-                            const stockDisplay = isTile
-                              ? formatBoxAndPcs(p.quantity, p.pcs_per_box, p.tile_size)
-                              : `${p.quantity} Pcs`;
+                            const stockDisplay = `${p.quantity} ${p.unit || "পিস"}`;
                             const codeStr = p.primary_code ? ` • ${p.primary_code}` : "";
                             const brandStr = p.brand && p.brand !== "N/A" ? ` • ${p.brand}` : "";
                             return {
                               value: String(p.id),
-                              label: `${p.product_name} ${p.tile_size ? `[${p.tile_size}]` : ""}`,
+                              label: p.product_name,
                               subLabel: `Stock: ${stockDisplay}${codeStr}${brandStr}`,
                             };
                           })}
@@ -1040,7 +1032,7 @@ export default function PurchasesPage() {
                         const selP = products.find((x) => String(x.id) === String(selectedProdId));
                         const opts = selP
                           ? getProductUnitOptions(selP.product_name, selP.category, selP.unit)
-                          : ["পিস", "হালি", "খাঁচা", "কেজি", "গ্রাম", "বস্তা"];
+                          : ["পিস", "হালি", "খাঁচা", "কেজি", "মণ", "গ্রাম", "বস্তা"];
                         return opts.map((u) => ({ value: u, label: u }));
                       })()}
                       value={tempUnit}
@@ -1105,12 +1097,6 @@ export default function PurchasesPage() {
                           <tr key={`${item.product_id}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                             <td className="p-[10px] font-bold text-slate-800 dark:text-slate-100 break-words">
                               <div>{item.product_name}</div>
-                              {(item.tile_size || item.sqft_per_box) && (
-                                <span className="text-[10px] text-slate-500 font-normal">
-                                  {item.tile_size ? `📐 ${item.tile_size} ` : ""}
-                                  {item.sqft_per_box ? `(${(item.quantity * item.sqft_per_box).toFixed(1)} Sft)` : ""}
-                                </span>
-                              )}
                             </td>
                             <td className="p-[10px] text-center">
                               <div className="flex items-center justify-center gap-1.5">

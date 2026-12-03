@@ -50,47 +50,45 @@ interface ChickenStockRow {
   } | null;
 }
 
-interface EggCollectionRow {
-  id: number;
-  collection_no: string;
-  flock_name: string;
-  total_collected: number;
-  rejected_breakage: number;
-  accepted_quantity: number;
-  cost_per_accepted_egg: number;
-  date: string;
-  grades: Array<{
-    grade_name: string;
-    pieces: number;
-    trays: number;
-  }>;
+interface UnifiedEggStock {
+  product_id: number;
+  product_name: string;
+  total_pieces: number;
+  trays: number;
+  hali: number;
+  sell_price: number;
+  cost_price: number;
+  last_collection_date: string | null;
 }
 
-interface FishStockRow {
-  id: number;
-  batch_no: string;
+interface ManualFishRow {
+  rowId: string;
+  fish_name: string;
   pond_name: string;
-  species_name: string;
-  current_fish_count: number;
-  medium_fish?: number;
-  large_fish?: number;
-  age_stage?: 1 | 2 | 3;
-  age_stage_label?: string;
-  age_display?: string;
-  age_total_days?: number;
-  latest_avg_weight_g: number;
-  avg_weight_display?: string;
-  estimated_biomass_kg: number;
-  harvested_count?: number;
-  harvested_kg: number;
-  stocking_date: string;
+  age: string;
+  weight: string;
+  qty: string;
+  unit: string;
+  rate: string;
 }
 
 interface RowSaleDraft {
   qty: string;
   unit: string;
   rate: string;
-  eggGrade?: "LARGE" | "SMALL" | "BROKEN";
+}
+
+function createEmptyManualFishRow(): ManualFishRow {
+  return {
+    rowId: `MF-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    fish_name: "",
+    pond_name: "",
+    age: "",
+    weight: "",
+    qty: "1",
+    unit: "Kg",
+    rate: "",
+  };
 }
 
 function getEggUnitMultiplier(unit: string): number {
@@ -106,6 +104,7 @@ function getUnitBanglaLabel(unit: string): string {
   if (u === "hali") return "হালি";
   if (u === "dozen") return "ডজন";
   if (u === "tray" || u === "khacha") return "খাঁচা";
+  if (u === "mon" || u === "মণ") return "মণ";
   if (u === "kg") return "কেজি";
   if (u === "gram") return "গ্রাম";
   return "পিস";
@@ -113,7 +112,7 @@ function getUnitBanglaLabel(unit: string): string {
 
 function getCartItemCategory(item: CartItem): "EGGS" | "FISH" | "POULTRY" {
   if (item.stock_source?.source_type === "EGG") return "EGGS";
-  if (item.stock_source?.source_type === "FISH") return "FISH";
+  if (item.stock_source?.source_type === "FISH" || item.stock_source?.source_type === "FISH_MANUAL") return "FISH";
   if (item.stock_source?.source_type === "CHICKEN") return "POULTRY";
   const cat = (item.category || "").toLowerCase();
   const name = (item.product_name || "").toLowerCase();
@@ -160,15 +159,11 @@ function SalesPortalContent() {
     getDueAmount,
   } = usePosStore();
 
-  // Live Stock States (same sources as মুরগির স্টক, ডিমের স্টক, মাছের স্টক)
+  // Live Stock States (মুরগির হিসাব, একীভূত ডিমের স্টক, এবং মাছের ম্যানুয়াল এডিটেবল টেবিল)
   const [chickenStock, setChickenStock] = useState<ChickenStockRow[]>([]);
-  const [eggStock, setEggStock] = useState<EggCollectionRow[]>([]);
-  const [eggBasePrices, setEggBasePrices] = useState<{ large: number; small: number; broken: number }>({
-    large: 12,
-    small: 10.5,
-    broken: 6,
-  });
-  const [fishStock, setFishStock] = useState<FishStockRow[]>([]);
+  const [unifiedEggStock, setUnifiedEggStock] = useState<UnifiedEggStock | null>(null);
+  const [eggDraft, setEggDraft] = useState<RowSaleDraft>({ qty: "1", unit: "Piece", rate: "12" });
+  const [manualFishRows, setManualFishRows] = useState<ManualFishRow[]>(() => [createEmptyManualFishRow()]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
@@ -194,21 +189,19 @@ function SalesPortalContent() {
   const loadInitialData = async () => {
     try {
       setLoading(true);
-      const [flocksRes, eggsRes, fishRes, custsRes] = await Promise.all([
+      const [flocksRes, eggsRes, custsRes] = await Promise.all([
         fetch("/api/egg/flocks", { cache: "no-store" }),
         fetch("/api/egg/collections", { cache: "no-store" }),
-        fetch("/api/fish", { cache: "no-store" }),
         fetch("/api/customers?page=1&limit=100", { cache: "no-store" }),
       ]);
 
-      const [flocksJson, eggsJson, fishJson, custsJson] = await Promise.all([
+      const [flocksJson, eggsJson, custsJson] = await Promise.all([
         flocksRes.json(),
         eggsRes.json(),
-        fishRes.json(),
         custsRes.json(),
       ]);
 
-      // 1. Chicken Stock (Stage 2 মাঝারি & Stage 3 বড় মুরগি — exact same as /stock/chicken)
+      // 1. Chicken Stock (Stage 2 মাঝারি & Stage 3 বড় মুরগি)
       if (flocksJson.status === "success" && Array.isArray(flocksJson.data)) {
         const sellableFlocks: ChickenStockRow[] = flocksJson.data
           .map((f: any) => ({
@@ -219,56 +212,29 @@ function SalesPortalContent() {
         setChickenStock(sellableFlocks);
       }
 
-      // 2. Egg Stock (exact same as /stock/eggs)
+      // 2. Unified Single-Row Egg Stock (No categories / grades)
       if (eggsJson.status === "success" && eggsJson.data) {
-        const collections: EggCollectionRow[] = Array.isArray(eggsJson.data.recent_collections)
-          ? eggsJson.data.recent_collections
-          : [];
-        setEggStock(collections);
-
-        const gProds: any[] = Array.isArray(eggsJson.data.grade_products)
-          ? eggsJson.data.grade_products
-          : [];
-        const largeProd =
-          gProds.find((p) => p.surface_finish === "EGG_GRADE:LARGE") ||
-          gProds.find(
-            (p) =>
-              p.product_name.toLowerCase().includes("large") ||
-              p.product_name.toLowerCase().includes("grade a") ||
-              p.product_name.includes("বড়") ||
-              p.product_name.includes("বড়") ||
-              p.product_name.includes("গ্রেড-এ")
-          ) ||
-          gProds[0];
-        const smallProd =
-          gProds.find((p) => p.id !== largeProd?.id && p.surface_finish === "EGG_GRADE:SMALL") ||
-          gProds.find(
-            (p) =>
-              p.id !== largeProd?.id &&
-              (p.product_name.toLowerCase().includes("medium") ||
-                p.product_name.toLowerCase().includes("small") ||
-                p.product_name.toLowerCase().includes("grade b") ||
-                p.product_name.includes("ছোট") ||
-                p.product_name.includes("গ্রেড-বি"))
-          ) ||
-          gProds.find((p) => p.id !== largeProd?.id);
-
-        setEggBasePrices({
-          large: Number(largeProd?.sell_price || 12),
-          small: Number(smallProd?.sell_price || 10.5),
-          broken: 6,
+        const unified = eggsJson.data.unified_stock;
+        const totalPieces = Number(unified?.total_pieces ?? eggsJson.data.summary?.current_egg_stock_pieces ?? 0);
+        const sellPrice = Number(unified?.sell_price || 12);
+        const costPrice = Number(unified?.cost_price || 0);
+        setUnifiedEggStock({
+          product_id: Number(unified?.product_id || 0),
+          product_name: unified?.product_name || "ডিম",
+          total_pieces: totalPieces,
+          trays: Number(unified?.trays ?? Math.floor(totalPieces / 30)),
+          hali: Number(unified?.hali ?? Math.floor(totalPieces / 4)),
+          sell_price: sellPrice,
+          cost_price: costPrice,
+          last_collection_date: unified?.last_collection_date || null,
         });
+        setEggDraft((prev) => ({
+          ...prev,
+          rate: String(Number((sellPrice * getEggUnitMultiplier(prev.unit)).toFixed(2))),
+        }));
       }
 
-      // 3. Fish Stock (Stage 2 মাঝারি & Stage 3 বড় মাছ — exact same as /stock/fish)
-      if (fishJson.status === "success" && fishJson.data && Array.isArray(fishJson.data.batches)) {
-        const sellableFish: FishStockRow[] = fishJson.data.batches.filter(
-          (b: FishStockRow) => (b.age_stage ? b.age_stage >= 2 : (b.age_total_days ?? 0) >= 45)
-        );
-        setFishStock(sellableFish);
-      }
-
-      // 4. Customers
+      // 3. Customers
       if (custsJson.status === "success" && Array.isArray(custsJson.data)) {
         const formattedCusts: Customer[] = custsJson.data.map((c: any) => ({
           id: Number(c.id),
@@ -333,36 +299,14 @@ function SalesPortalContent() {
     );
   }, [chickenStock, searchQuery]);
 
-  const filteredEggStock = useMemo(() => {
-    if (!searchQuery.trim()) return eggStock;
-    const q = searchQuery.toLowerCase().trim();
-    return eggStock.filter(
-      (c) =>
-        c.flock_name.toLowerCase().includes(q) ||
-        c.collection_no.toLowerCase().includes(q) ||
-        c.date.includes(q)
-    );
-  }, [eggStock, searchQuery]);
-
-  const filteredFishStock = useMemo(() => {
-    if (!searchQuery.trim()) return fishStock;
-    const q = searchQuery.toLowerCase().trim();
-    return fishStock.filter(
-      (b) =>
-        b.pond_name.toLowerCase().includes(q) ||
-        b.species_name.toLowerCase().includes(q) ||
-        b.batch_no.toLowerCase().includes(q)
-    );
-  }, [fishStock, searchQuery]);
-
   const categoryCounts = useMemo(
     () => ({
       poultry: chickenStock.length,
-      eggs: eggStock.length,
-      fish: fishStock.length,
-      all: chickenStock.length + eggStock.length + fishStock.length,
+      eggs: unifiedEggStock ? 1 : 0,
+      fish: manualFishRows.length,
+      all: chickenStock.length + (unifiedEggStock ? 1 : 0) + manualFishRows.length,
     }),
-    [chickenStock.length, eggStock.length, fishStock.length]
+    [chickenStock.length, unifiedEggStock, manualFishRows.length]
   );
 
   // Draft Helpers for Chicken Rows
@@ -393,77 +337,32 @@ function SalesPortalContent() {
     setRowDrafts((d) => ({ ...d, [key]: { ...prev, ...patch, rate: nextRate } }));
   };
 
-  // Draft Helpers for Egg Rows
-  const getEggDraft = (col: EggCollectionRow): RowSaleDraft => {
-    const key = `EGG-${col.id}`;
-    if (rowDrafts[key]) return rowDrafts[key];
-    const grpA = col.grades?.find((g) => g.grade_name.toLowerCase().includes("grade a"));
-    const grpB = col.grades?.find((g) => g.grade_name.toLowerCase().includes("grade b"));
-    const defaultGrade: "LARGE" | "SMALL" | "BROKEN" =
-      grpA && grpA.pieces > 0
-        ? "LARGE"
-        : grpB && grpB.pieces > 0
-        ? "SMALL"
-        : "BROKEN";
-    const basePiece =
-      defaultGrade === "LARGE"
-        ? eggBasePrices.large
-        : defaultGrade === "SMALL"
-        ? eggBasePrices.small
-        : eggBasePrices.broken;
-    return {
-      qty: "1",
-      unit: "Piece",
-      rate: String(basePiece),
-      eggGrade: defaultGrade,
-    };
+  // Draft Helpers for Unified Egg Row (No grades/categories)
+  const updateUnifiedEggDraft = (patch: Partial<RowSaleDraft>) => {
+    setEggDraft((prev) => {
+      const nextUnit = patch.unit || prev.unit || "Piece";
+      let nextRate = patch.rate !== undefined ? patch.rate : prev.rate;
+      if (patch.unit && patch.unit !== prev.unit && patch.rate === undefined) {
+        const basePiece = unifiedEggStock?.sell_price || 12;
+        nextRate = String(Number((basePiece * getEggUnitMultiplier(nextUnit)).toFixed(2)));
+      }
+      return { ...prev, ...patch, unit: nextUnit, rate: nextRate };
+    });
   };
 
-  const updateEggDraft = (col: EggCollectionRow, patch: Partial<RowSaleDraft>) => {
-    const key = `EGG-${col.id}`;
-    const prev = getEggDraft(col);
-    const nextGrade = patch.eggGrade || prev.eggGrade || "LARGE";
-    const nextUnit = patch.unit || prev.unit || "Piece";
-    let nextRate = patch.rate !== undefined ? patch.rate : prev.rate;
-
-    if ((patch.eggGrade || patch.unit) && patch.rate === undefined) {
-      const basePiece =
-        nextGrade === "LARGE"
-          ? eggBasePrices.large
-          : nextGrade === "SMALL"
-          ? eggBasePrices.small
-          : eggBasePrices.broken;
-      nextRate = String(Number((basePiece * getEggUnitMultiplier(nextUnit)).toFixed(2)));
-    }
-
-    setRowDrafts((d) => ({
-      ...d,
-      [key]: { ...prev, ...patch, eggGrade: nextGrade, unit: nextUnit, rate: nextRate },
-    }));
+  // Manual Editable Fish Row Helpers (Sales Portal Fish Tab)
+  const updateManualFishRow = (rowId: string, patch: Partial<ManualFishRow>) => {
+    setManualFishRows((rows) =>
+      rows.map((r) => (r.rowId === rowId ? { ...r, ...patch } : r))
+    );
   };
 
-  // Draft Helpers for Fish Rows
-  const getFishDraft = (row: FishStockRow): RowSaleDraft => {
-    const key = `FSH-${row.id}`;
-    if (rowDrafts[key]) return rowDrafts[key];
-    const defaultKgRate = (row.age_total_days ?? 0) >= 120 ? 260 : 210;
-    return {
-      qty: "1",
-      unit: "Kg",
-      rate: String(defaultKgRate),
-    };
+  const addManualFishRow = () => {
+    setManualFishRows((rows) => [...rows, createEmptyManualFishRow()]);
   };
 
-  const updateFishDraft = (row: FishStockRow, patch: Partial<RowSaleDraft>) => {
-    const key = `FSH-${row.id}`;
-    const prev = getFishDraft(row);
-    let nextRate = patch.rate !== undefined ? patch.rate : prev.rate;
-    if (patch.unit && patch.unit !== prev.unit && patch.rate === undefined) {
-      const baseKg = (row.age_total_days ?? 0) >= 120 ? 260 : 210;
-      if (patch.unit === "Gram") nextRate = String(Number((baseKg / 1000).toFixed(3)));
-      else nextRate = String(baseKg);
-    }
-    setRowDrafts((d) => ({ ...d, [key]: { ...prev, ...patch, rate: nextRate } }));
+  const removeManualFishRow = (rowId: string) => {
+    setManualFishRows((rows) => (rows.length > 1 ? rows.filter((r) => r.rowId !== rowId) : rows));
   };
 
   // Add Stock Row to POS Cart Handlers
@@ -513,106 +412,121 @@ function SalesPortalContent() {
     toast.success(`${prodName} (${qty} ${getUnitBanglaLabel(draft.unit)}) কার্টে যুক্ত হয়েছে`);
   };
 
-  const handleAddEggToCart = (col: EggCollectionRow) => {
-    const draft = getEggDraft(col);
-    const qty = parseFloat(draft.qty || "0");
-    const rate = parseFloat(draft.rate || "0");
-    const grade = draft.eggGrade || "LARGE";
+  const handleAddUnifiedEggToCart = () => {
+    if (!unifiedEggStock) return;
+    const qty = parseFloat(eggDraft.qty || "0");
+    const rate = parseFloat(eggDraft.rate || "0");
     if (!qty || qty <= 0) {
       toast.error("সঠিক ডিমের পরিমাণ লিখুন", "সতর্কতা");
       return;
     }
 
-    const grpA = col.grades?.find((g) => g.grade_name.toLowerCase().includes("grade a"));
-    const grpB = col.grades?.find((g) => g.grade_name.toLowerCase().includes("grade b"));
-    const availPieces =
-      grade === "LARGE"
-        ? grpA?.pieces || 0
-        : grade === "SMALL"
-        ? grpB?.pieces || 0
-        : col.rejected_breakage || 0;
+    const reqPieces = Math.round(qty * getEggUnitMultiplier(eggDraft.unit));
+    const alreadyInCartPieces = cart
+      .filter((c) => c.stock_source?.source_type === "EGG")
+      .reduce((sum, c) => sum + Math.round(c.quantity * getEggUnitMultiplier(c.unit)), 0);
+    const remainingAvail = Math.max(0, unifiedEggStock.total_pieces - alreadyInCartPieces);
 
-    const reqPieces = Math.round(qty * getEggUnitMultiplier(draft.unit));
-    if (reqPieces > availPieces) {
+    if (reqPieces > remainingAvail) {
       toast.error(
-        `এই ভাউচারে পর্যাপ্ত ডিম নেই! মজুদ আছে ${availPieces} পিস, চাওয়া হয়েছে ${reqPieces} পিস।`,
+        `পর্যাপ্ত ডিম মজুত নেই! অবশিষ্ট মজুত ${remainingAvail} পিস, চাওয়া হয়েছে ${reqPieces} পিস।`,
         "স্টক সতর্কতা"
       );
       return;
     }
 
-    const gradeLabel =
-      grade === "LARGE" ? "বড় ডিম" : grade === "SMALL" ? "ছোট ডিম" : "ফাটা ডিম";
-    const prodName = `${gradeLabel} - ${col.flock_name}`;
-    const basePiecePrice = rate / getEggUnitMultiplier(draft.unit);
-    const cartKey = `EGG-${col.id}-${grade}-${draft.unit}`;
+    const basePiecePrice = rate / getEggUnitMultiplier(eggDraft.unit);
+    const cartKey = `EGG-UNIFIED-${eggDraft.unit}`;
 
     addItem(
       {
         cart_key: cartKey,
-        product_id: 0,
-        product_name: prodName,
-        barcode: col.collection_no,
-        cost_price: col.cost_per_accepted_egg || 0,
+        product_id: unifiedEggStock.product_id || 0,
+        product_name: "ডিম",
+        barcode: "EGG-UNIFIED",
+        cost_price: unifiedEggStock.cost_price || 0,
         selling_price: rate,
         base_price: basePiecePrice,
         base_unit: "Piece",
-        stock: availPieces,
-        unit: draft.unit,
+        stock: unifiedEggStock.total_pieces,
+        unit: eggDraft.unit,
         category: "Eggs",
         line_discount: 0,
         stock_source: {
           source_type: "EGG",
-          source_id: col.id,
-          egg_grade: grade,
+          source_id: 0,
         },
       },
       qty
     );
-    toast.success(`${gradeLabel} (${qty} ${getUnitBanglaLabel(draft.unit)}) কার্টে যুক্ত হয়েছে`);
+    toast.success(`ডিম (${qty} ${getUnitBanglaLabel(eggDraft.unit)}) কার্টে যুক্ত হয়েছে`);
   };
 
-  const handleAddFishToCart = (row: FishStockRow) => {
-    const draft = getFishDraft(row);
-    const qty = parseFloat(draft.qty || "0");
-    const rate = parseFloat(draft.rate || "0");
+  const handleAddManualFishToCart = (row: ManualFishRow) => {
+    const fishName = row.fish_name.trim();
+    const pondName = row.pond_name.trim();
+    const qty = parseFloat(row.qty || "0");
+    const rate = parseFloat(row.rate || "0");
+
+    if (!fishName) {
+      toast.error("মাছের নাম লিখুন", "সতর্কতা");
+      return;
+    }
     if (!qty || qty <= 0) {
       toast.error("সঠিক মাছের পরিমাণ লিখুন", "সতর্কতা");
       return;
     }
-    if (row.current_fish_count <= 0) {
-      toast.error("এই পুকুরে বর্তমান মাছের স্টক নেই!", "স্টক শেষ");
+    if (!rate || rate <= 0) {
+      toast.error("বিক্রয় দর (৳) লিখুন", "সতর্কতা");
       return;
     }
 
-    const stage = row.age_stage || ((row.age_total_days ?? 0) >= 120 ? 3 : 2);
-    const sizeLabel = stage === 3 ? "বড় মাছ" : "মাঝারি মাছ";
-    const prodName = `${sizeLabel} - ${row.species_name} (${row.pond_name})`;
-    const baseKgPrice = draft.unit === "Gram" ? rate * 1000 : rate;
-    const cartKey = `FISH-${row.id}-${draft.unit}`;
+    const prodName = pondName ? `${fishName} (${pondName})` : fishName;
+    const baseKgPrice =
+      row.unit === "Mon"
+        ? rate / 40
+        : row.unit === "Gram"
+        ? rate * 1000
+        : rate;
+    const cartKey = `FISH-MANUAL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     addItem(
       {
         cart_key: cartKey,
         product_id: 0,
         product_name: prodName,
-        barcode: row.batch_no,
+        barcode: `FISH-${Date.now().toString().slice(-4)}`,
         cost_price: 0,
         selling_price: rate,
         base_price: baseKgPrice,
         base_unit: "Kg",
-        stock: row.estimated_biomass_kg,
-        unit: draft.unit,
+        stock: 999999,
+        unit: row.unit,
         category: "Fish",
         line_discount: 0,
         stock_source: {
-          source_type: "FISH",
-          source_id: row.id,
+          source_type: "FISH_MANUAL",
+          source_id: 0,
+          fish_name: fishName,
+          pond_name: pondName || "সাধারণ পুকুর",
+          fish_age: row.age.trim() || "—",
+          fish_weight: row.weight.trim() || "—",
         },
       },
       qty
     );
-    toast.success(`${prodName} (${qty} ${getUnitBanglaLabel(draft.unit)}) কার্টে যুক্ত হয়েছে`);
+
+    // Reset the row for next quick entry
+    updateManualFishRow(row.rowId, {
+      fish_name: "",
+      pond_name: "",
+      age: "",
+      weight: "",
+      qty: "1",
+      rate: "",
+    });
+
+    toast.success(`${prodName} (${qty} ${getUnitBanglaLabel(row.unit)}) কার্টে যুক্ত হয়েছে`);
   };
 
   // Customer Select Options
@@ -646,6 +560,7 @@ function SalesPortalContent() {
     if (pCat === "FISH") {
       return [
         { value: "Kg", label: "কেজি" },
+        { value: "Mon", label: "মণ (৪০ কেজি)" },
         { value: "Gram", label: "গ্রাম" },
         { value: "Piece", label: "পিস" },
       ];
@@ -761,7 +676,7 @@ function SalesPortalContent() {
   const netPayable = getGrandTotal();
   const currentDue = getDueAmount();
 
-  if (loading && chickenStock.length === 0 && eggStock.length === 0 && fishStock.length === 0) {
+  if (loading && chickenStock.length === 0 && !unifiedEggStock) {
     return <PosFullSkeleton />;
   }
 
@@ -771,8 +686,8 @@ function SalesPortalContent() {
 
   const hasAnyVisibleRows =
     (showChickenTable && filteredChickenStock.length > 0) ||
-    (showEggTable && filteredEggStock.length > 0) ||
-    (showFishTable && filteredFishStock.length > 0);
+    (showEggTable && Boolean(unifiedEggStock)) ||
+    showFishTable;
 
   return (
     <div className="flex-1 flex flex-col bg-slate-50 dark:bg-[#0b0f19] text-slate-800 dark:text-slate-100 select-none font-sans">
@@ -818,29 +733,6 @@ function SalesPortalContent() {
             >
               <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
               <span>নতুন কাস্টমার</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsExchangeModalOpen(true)}
-              className={`flex-1 sm:flex-initial h-[38px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0 ${
-                returnAdjustment > 0
-                  ? "bg-amber-600 text-white border-amber-600 hover:bg-amber-700 animate-pulse"
-                  : "bg-white dark:bg-slate-900 border-amber-500 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-              }`}
-              title="ফিড বা ডিম বিনিময় ও মূল্য সমন্বয় (Exchange)"
-            >
-              <ArrowRightLeft className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span className="whitespace-nowrap">ডিম/ফিড বিনিময়</span>
-              {returnAdjustment > 0 ? (
-                <span className="px-1.5 py-0.5 bg-white/20 text-white rounded text-[10px] font-black">
-                  -৳{returnAdjustment}
-                </span>
-              ) : (
-                <span className="px-1 py-0.5 bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200 rounded text-[9px] font-bold">
-                  বিনিময়
-                </span>
-              )}
             </button>
           </div>
         </div>
@@ -1145,13 +1037,13 @@ function SalesPortalContent() {
               </div>
             )}
 
-            {/* B. EGG STOCK TABLE */}
-            {showEggTable && filteredEggStock.length > 0 && (
+            {/* B. UNIFIED EGG STOCK TABLE (Single Row — No Categories/Grades) */}
+            {showEggTable && unifiedEggStock && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
                 {selectedCategory === "ALL" && (
                   <div className="px-2.5 md:px-3 py-1 md:py-1.5 bg-amber-50/80 dark:bg-amber-950/30 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5 text-[11px] font-black text-amber-800 dark:text-amber-300">
                     <Egg className="w-3.5 h-3.5" />
-                    <span>ডিমের স্টক ({filteredEggStock.length} টি ভাউচার)</span>
+                    <span>ডিমের স্টক (মোট {unifiedEggStock.total_pieces.toLocaleString("en-US")} পিস)</span>
                   </div>
                 )}
                 {/* Desktop Table */}
@@ -1160,452 +1052,389 @@ function SalesPortalContent() {
                     <thead>
                       <tr className="table-header-brand bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white font-bold whitespace-nowrap">
                         <th className="p-2 text-center w-10">ক্র: নং</th>
-                        <th className="p-2">তারিখ ও ভাউচার নং</th>
-                        <th className="p-2">শেডের নাম</th>
-                        <th className="p-2 text-center">মোট সংগ্রহ</th>
-                        <th className="p-2 text-center">বড় ডিম</th>
-                        <th className="p-2 text-center">ছোট ডিম</th>
-                        <th className="p-2 text-center">ফাটা ডিম</th>
-                        <th className="p-2 text-center">গৃহীত ভালো ডিম</th>
-                        <th className="p-2 text-center">অ্যাকশন (ধরণ • পরিমাণ • একক • দর • যোগ)</th>
+                        <th className="p-2">পণ্য</th>
+                        <th className="p-2 text-center">সর্বশেষ সংগ্রহ</th>
+                        <th className="p-2 text-center">মোট মজুত (পিস)</th>
+                        <th className="p-2 text-center">খাঁচা ও হালি</th>
+                        <th className="p-2 text-center">অ্যাকশন (পরিমাণ • একক • দর • যোগ)</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {filteredEggStock.map((col, idx) => {
-                        const grpA = col.grades?.find((g) => g.grade_name.toLowerCase().includes("grade a"));
-                        const grpB = col.grades?.find((g) => g.grade_name.toLowerCase().includes("grade b"));
-                        const draft = getEggDraft(col);
-
-                        return (
-                          <tr key={col.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors">
-                            <td className="p-2 text-center font-bold text-slate-400">{idx + 1}</td>
-                            <td className="p-2 whitespace-nowrap">
-                              <div className="font-bold text-slate-800 dark:text-slate-100">{col.date}</div>
-                              <div className="text-[10px] font-mono text-slate-400">{col.collection_no}</div>
-                            </td>
-                            <td className="p-2 font-semibold text-slate-800 dark:text-slate-200">
-                              {col.flock_name}
-                            </td>
-                            <td className="p-2 text-center font-black text-slate-900 dark:text-white whitespace-nowrap">
-                              {col.total_collected.toLocaleString("en-US")} টি
-                            </td>
-                            <td className="p-2 text-center font-bold text-sky-700 dark:text-sky-400 whitespace-nowrap">
-                              {grpA ? `${grpA.pieces.toLocaleString("en-US")} পিস` : "0"}
-                            </td>
-                            <td className="p-2 text-center font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
-                              {grpB ? `${grpB.pieces.toLocaleString("en-US")} পিস` : "0"}
-                            </td>
-                            <td className="p-2 text-center font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
-                              {col.rejected_breakage > 0 ? `${col.rejected_breakage} টি` : "0"}
-                            </td>
-                            <td className="p-2 text-center font-black text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                              {col.accepted_quantity.toLocaleString("en-US")} পিস
-                            </td>
-                            <td className="p-2">
-                              <div className="flex items-center justify-center gap-1.5 whitespace-nowrap">
-                                <div className="w-[92px]">
-                                  <CustomSelect
-                                    options={[
-                                      { value: "LARGE", label: "বড় ডিম" },
-                                      { value: "SMALL", label: "ছোট ডিম" },
-                                      { value: "BROKEN", label: "ফাটা ডিম" },
-                                    ]}
-                                    value={draft.eggGrade || "LARGE"}
-                                    onChange={(val) =>
-                                      updateEggDraft(col, {
-                                        eggGrade: val as "LARGE" | "SMALL" | "BROKEN",
-                                      })
-                                    }
-                                    matchTriggerWidth={true}
-                                    searchThreshold={99}
-                                    triggerClassName="h-7 min-h-7 px-2 py-0 text-[11px] font-bold rounded-lg"
-                                  />
-                                </div>
-                                <input
-                                  type="number"
-                                  min="1"
-                                  step="1"
-                                  value={draft.qty}
-                                  onChange={(e) => updateEggDraft(col, { qty: e.target.value })}
-                                  placeholder="Qty"
-                                  title="পরিমাণ"
-                                  className="w-13 h-7 px-1.5 text-center font-bold text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-600"
-                                />
-                                <div className="w-[78px]">
-                                  <CustomSelect
-                                    options={[
-                                      { value: "Piece", label: "পিস" },
-                                      { value: "Hali", label: "হালি" },
-                                      { value: "Tray", label: "খাঁচা" },
-                                      { value: "Dozen", label: "ডজন" },
-                                    ]}
-                                    value={draft.unit}
-                                    onChange={(val) => updateEggDraft(col, { unit: String(val) })}
-                                    matchTriggerWidth={true}
-                                    searchThreshold={99}
-                                    triggerClassName="h-7 min-h-7 px-2 py-0 text-[11px] font-bold rounded-lg"
-                                  />
-                                </div>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={draft.rate}
-                                  onChange={(e) => updateEggDraft(col, { rate: e.target.value })}
-                                  placeholder="দর ৳"
-                                  title="বিক্রয় দর (৳)"
-                                  className="w-16 h-7 px-1.5 text-center font-bold text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 focus:outline-none focus:border-emerald-600"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => handleAddEggToCart(col)}
-                                  className="h-7 px-2.5 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95 transition-all"
-                                >
-                                  <Plus className="w-3 h-3 stroke-[2.5]" />
-                                  <span>যোগ</span>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Mobile Compact Box View: Eggs */}
-                <div className="md:hidden p-1.5 space-y-1.5 bg-slate-50/40 dark:bg-slate-950/20">
-                  {filteredEggStock.map((col, idx) => {
-                    const grpA = col.grades?.find((g) => g.grade_name.toLowerCase().includes("grade a"));
-                    const grpB = col.grades?.find((g) => g.grade_name.toLowerCase().includes("grade b"));
-                    const draft = getEggDraft(col);
-
-                    return (
-                      <div
-                        key={col.id}
-                        className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5 shadow-2xs"
-                      >
-                        <div className="flex items-start justify-between gap-1.5">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1">
-                              <span className="text-[10px] font-black text-slate-400 shrink-0">#{idx + 1}</span>
-                              <span className="font-bold text-[11.5px] text-slate-900 dark:text-slate-100 truncate">
-                                {col.flock_name}
-                              </span>
-                            </div>
-                            <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
-                              {col.date} • {col.collection_no}
-                            </div>
+                      <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors">
+                        <td className="p-2 text-center font-bold text-slate-400">1</td>
+                        <td className="p-2">
+                          <div className="font-bold text-slate-900 dark:text-slate-100">
+                            {unifiedEggStock.product_name || "ডিম"}
                           </div>
-                          <span className="inline-block px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-black text-[#166534] dark:text-emerald-400 leading-none shrink-0">
-                            {col.accepted_quantity.toLocaleString("en-US")} পিস
-                          </span>
-                        </div>
-
-                        <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10px] px-1.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
-                          <span className="text-slate-700 dark:text-slate-200 font-bold">
-                            মোট: {col.total_collected.toLocaleString("en-US")}
-                          </span>
-                          <span className="text-sky-700 dark:text-sky-400 font-bold">
-                            বড়: {grpA ? grpA.pieces.toLocaleString("en-US") : "0"}
-                          </span>
-                          <span className="text-amber-600 dark:text-amber-400 font-bold">
-                            ছোট: {grpB ? grpB.pieces.toLocaleString("en-US") : "0"}
-                          </span>
-                          <span className="text-rose-600 dark:text-rose-400 font-bold">
-                            ফাটা: {col.rejected_breakage > 0 ? col.rejected_breakage : "0"}
-                          </span>
-                        </div>
-
-                        <div className="space-y-1">
-                          <div className="grid grid-cols-2 gap-1">
-                            <CustomSelect
-                              options={[
-                                { value: "LARGE", label: "বড় ডিম" },
-                                { value: "SMALL", label: "ছোট ডিম" },
-                                { value: "BROKEN", label: "ফাটা ডিম" },
-                              ]}
-                              value={draft.eggGrade || "LARGE"}
-                              onChange={(val) =>
-                                updateEggDraft(col, {
-                                  eggGrade: val as "LARGE" | "SMALL" | "BROKEN",
-                                })
-                              }
-                              matchTriggerWidth={true}
-                              searchThreshold={99}
-                              triggerClassName="h-7 min-h-7 px-2 py-0 text-[11px] font-bold rounded-lg"
-                            />
-                            <CustomSelect
-                              options={[
-                                { value: "Piece", label: "পিস" },
-                                { value: "Hali", label: "হালি" },
-                                { value: "Tray", label: "খাঁচা" },
-                                { value: "Dozen", label: "ডজন" },
-                              ]}
-                              value={draft.unit}
-                              onChange={(val) => updateEggDraft(col, { unit: String(val) })}
-                              matchTriggerWidth={true}
-                              searchThreshold={99}
-                              triggerClassName="h-7 min-h-7 px-2 py-0 text-[11px] font-bold rounded-lg"
-                            />
-                          </div>
-                          <div className="flex items-center gap-1">
+                          <div className="text-[10px] text-slate-400">একীভূত ডিমের স্টক</div>
+                        </td>
+                        <td className="p-2 text-center font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                          {unifiedEggStock.last_collection_date || "—"}
+                        </td>
+                        <td className="p-2 text-center font-black text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                          {unifiedEggStock.total_pieces.toLocaleString("en-US")} পিস
+                        </td>
+                        <td className="p-2 text-center font-bold text-sky-700 dark:text-sky-400 whitespace-nowrap">
+                          {unifiedEggStock.trays.toLocaleString("en-US")} খাঁচা •{" "}
+                          {unifiedEggStock.hali.toLocaleString("en-US")} হালি
+                        </td>
+                        <td className="p-2">
+                          <div className="flex items-center justify-center gap-1.5 whitespace-nowrap">
                             <input
                               type="number"
                               min="1"
                               step="1"
-                              value={draft.qty}
-                              onChange={(e) => updateEggDraft(col, { qty: e.target.value })}
-                              placeholder="পরিমাণ"
-                              className="w-16 h-7 px-1.5 text-center font-bold text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-600 shrink-0"
+                              value={eggDraft.qty}
+                              onChange={(e) => updateUnifiedEggDraft({ qty: e.target.value })}
+                              placeholder="Qty"
+                              title="পরিমাণ"
+                              className="w-16 h-7 px-1.5 text-center font-bold text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-600"
                             />
+                            <div className="w-[82px]">
+                              <CustomSelect
+                                options={[
+                                  { value: "Piece", label: "পিস" },
+                                  { value: "Hali", label: "হালি" },
+                                  { value: "Tray", label: "খাঁচা" },
+                                  { value: "Dozen", label: "ডজন" },
+                                ]}
+                                value={eggDraft.unit}
+                                onChange={(val) => updateUnifiedEggDraft({ unit: String(val) })}
+                                matchTriggerWidth={true}
+                                searchThreshold={99}
+                                triggerClassName="h-7 min-h-7 px-2 py-0 text-[11px] font-bold rounded-lg"
+                              />
+                            </div>
                             <input
                               type="number"
                               min="0"
                               step="any"
-                              value={draft.rate}
-                              onChange={(e) => updateEggDraft(col, { rate: e.target.value })}
+                              value={eggDraft.rate}
+                              onChange={(e) => updateUnifiedEggDraft({ rate: e.target.value })}
                               placeholder="দর ৳"
-                              className="flex-1 min-w-0 h-7 px-1.5 text-center font-bold text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 focus:outline-none focus:border-emerald-600"
+                              title="বিক্রয় দর (৳)"
+                              className="w-18 h-7 px-1.5 text-center font-bold text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 focus:outline-none focus:border-emerald-600"
                             />
                             <button
                               type="button"
-                              onClick={() => handleAddEggToCart(col)}
-                              className="h-7 px-3 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white font-bold text-[11px] flex items-center gap-0.5 cursor-pointer shadow-2xs active:scale-95 transition-all shrink-0"
+                              onClick={handleAddUnifiedEggToCart}
+                              className="h-7 px-2.5 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95 transition-all"
                             >
                               <Plus className="w-3 h-3 stroke-[2.5]" />
                               <span>যোগ</span>
                             </button>
                           </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* C. FISH STOCK TABLE */}
-            {showFishTable && filteredFishStock.length > 0 && (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-                {selectedCategory === "ALL" && (
-                  <div className="px-2.5 md:px-3 py-1 md:py-1.5 bg-sky-50/80 dark:bg-sky-950/30 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5 text-[11px] font-black text-sky-800 dark:text-sky-300">
-                    <Fish className="w-3.5 h-3.5" />
-                    <span>মাছের স্টক ({filteredFishStock.length} টি পুকুর/ব্যাচ)</span>
-                  </div>
-                )}
-                {/* Desktop Table */}
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="table-header-brand bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white font-bold whitespace-nowrap">
-                        <th className="p-2 text-center w-10">ক্র: নং</th>
-                        <th className="p-2">পুকুর ও মাছের জাত</th>
-                        <th className="p-2 text-center">মাঝারি মাছ</th>
-                        <th className="p-2 text-center">বড় মাছ</th>
-                        <th className="p-2 text-center">বর্তমান মাছ</th>
-                        <th className="p-2 text-center">বয়স</th>
-                        <th className="p-2 text-center">ওজন</th>
-                        <th className="p-2 text-center">সম্ভাব্য বায়োমাস</th>
-                        <th className="p-2 text-center">মোট আহরণ</th>
-                        <th className="p-2 text-center">অ্যাকশন (পরিমাণ • একক • দর • যোগ)</th>
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {filteredFishStock.map((row, idx) => {
-                        const totalDays = row.age_total_days ?? 0;
-                        const stage = row.age_stage || (totalDays >= 120 ? 3 : 2);
-                        const mediumFish = row.medium_fish ?? (stage === 2 ? row.current_fish_count : 0);
-                        const largeFish = row.large_fish ?? (stage === 3 ? row.current_fish_count : 0);
-                        const draft = getFishDraft(row);
-
-                        return (
-                          <tr key={row.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors">
-                            <td className="p-2 text-center font-bold text-slate-400">{idx + 1}</td>
-                            <td className="p-2">
-                              <div className="font-bold text-slate-900 dark:text-slate-100 leading-tight">
-                                {row.pond_name}
-                              </div>
-                              <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
-                                <span className="text-[10px] font-mono text-slate-400">{row.batch_no}</span>
-                                <span className="px-1.5 py-0.2 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">
-                                  জাত: {row.species_name}
-                                </span>
-                              </div>
-                            </td>
-                            <td className="p-2 text-center font-bold text-sky-700 dark:text-sky-400 whitespace-nowrap">
-                              {mediumFish > 0 ? `${mediumFish.toLocaleString("en-US")} টি` : "0"}
-                            </td>
-                            <td className="p-2 text-center font-bold text-orange-600 dark:text-orange-400 whitespace-nowrap">
-                              {largeFish > 0 ? `${largeFish.toLocaleString("en-US")} টি` : "0"}
-                            </td>
-                            <td className="p-2 text-center font-black text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                              {row.current_fish_count.toLocaleString("en-US")} টি
-                            </td>
-                            <td className="p-2 text-center font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                              {row.age_display || `${totalDays} দিন`}
-                            </td>
-                            <td className="p-2 text-center font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                              {row.avg_weight_display || "—"}
-                            </td>
-                            <td className="p-2 text-center font-bold text-amber-700 dark:text-amber-400 whitespace-nowrap">
-                              {Number(row.estimated_biomass_kg || 0).toLocaleString("en-US")} কেজি
-                            </td>
-                            <td className="p-2 text-center font-bold text-sky-700 dark:text-sky-400 whitespace-nowrap">
-                              {Number(row.harvested_kg || 0).toLocaleString("en-US")} কেজি
-                            </td>
-                            <td className="p-2">
-                              <div className="flex items-center justify-center gap-1.5 whitespace-nowrap">
-                                <input
-                                  type="number"
-                                  min="0.1"
-                                  step="any"
-                                  value={draft.qty}
-                                  onChange={(e) => updateFishDraft(row, { qty: e.target.value })}
-                                  placeholder="Qty"
-                                  title="পরিমাণ"
-                                  className="w-14 h-7 px-1.5 text-center font-bold text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-600"
-                                />
-                                <div className="w-[78px]">
-                                  <CustomSelect
-                                    options={[
-                                      { value: "Kg", label: "কেজি" },
-                                      { value: "Gram", label: "গ্রাম" },
-                                      { value: "Piece", label: "পিস" },
-                                    ]}
-                                    value={draft.unit}
-                                    onChange={(val) => updateFishDraft(row, { unit: String(val) })}
-                                    matchTriggerWidth={true}
-                                    searchThreshold={99}
-                                    triggerClassName="h-7 min-h-7 px-2 py-0 text-[11px] font-bold rounded-lg"
-                                  />
-                                </div>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={draft.rate}
-                                  onChange={(e) => updateFishDraft(row, { rate: e.target.value })}
-                                  placeholder="দর ৳"
-                                  title="বিক্রয় দর (৳)"
-                                  className="w-16 h-7 px-1.5 text-center font-bold text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 focus:outline-none focus:border-emerald-600"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => handleAddFishToCart(row)}
-                                  className="h-7 px-2.5 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95 transition-all"
-                                >
-                                  <Plus className="w-3 h-3 stroke-[2.5]" />
-                                  <span>যোগ</span>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
                     </tbody>
                   </table>
                 </div>
 
-                {/* Mobile Compact Box View: Fish */}
-                <div className="md:hidden p-1.5 space-y-1.5 bg-slate-50/40 dark:bg-slate-950/20">
-                  {filteredFishStock.map((row, idx) => {
-                    const totalDays = row.age_total_days ?? 0;
-                    const stage = row.age_stage || (totalDays >= 120 ? 3 : 2);
-                    const mediumFish = row.medium_fish ?? (stage === 2 ? row.current_fish_count : 0);
-                    const largeFish = row.large_fish ?? (stage === 3 ? row.current_fish_count : 0);
-                    const draft = getFishDraft(row);
+                {/* Mobile Compact Box View: Unified Eggs */}
+                <div className="md:hidden p-1.5 bg-slate-50/40 dark:bg-slate-950/20">
+                  <div className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5 shadow-2xs">
+                    <div className="flex items-start justify-between gap-1.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-[12px] text-slate-900 dark:text-slate-100">
+                          {unifiedEggStock.product_name || "ডিম"}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          {unifiedEggStock.trays.toLocaleString("en-US")} খাঁচা •{" "}
+                          {unifiedEggStock.hali.toLocaleString("en-US")} হালি
+                          {unifiedEggStock.last_collection_date ? ` • ${unifiedEggStock.last_collection_date}` : ""}
+                        </div>
+                      </div>
+                      <span className="inline-block px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-black text-[#166534] dark:text-emerald-400 leading-none shrink-0">
+                        {unifiedEggStock.total_pieces.toLocaleString("en-US")} পিস
+                      </span>
+                    </div>
 
-                    return (
-                      <div
-                        key={row.id}
-                        className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5 shadow-2xs"
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={eggDraft.qty}
+                        onChange={(e) => updateUnifiedEggDraft({ qty: e.target.value })}
+                        placeholder="পরিমাণ"
+                        className="w-14 h-7 px-1 text-center font-bold text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-600 shrink-0"
+                      />
+                      <div className="flex-1 min-w-[70px]">
+                        <CustomSelect
+                          options={[
+                            { value: "Piece", label: "পিস" },
+                            { value: "Hali", label: "হালি" },
+                            { value: "Tray", label: "খাঁচা" },
+                            { value: "Dozen", label: "ডজন" },
+                          ]}
+                          value={eggDraft.unit}
+                          onChange={(val) => updateUnifiedEggDraft({ unit: String(val) })}
+                          matchTriggerWidth={true}
+                          searchThreshold={99}
+                          triggerClassName="h-7 min-h-7 px-1.5 py-0 text-[11px] font-bold rounded-lg"
+                        />
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={eggDraft.rate}
+                        onChange={(e) => updateUnifiedEggDraft({ rate: e.target.value })}
+                        placeholder="দর ৳"
+                        className="w-16 h-7 px-1 text-center font-bold text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 focus:outline-none focus:border-emerald-600 shrink-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddUnifiedEggToCart}
+                        className="h-7 px-2.5 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white font-bold text-[11px] flex items-center gap-0.5 cursor-pointer shadow-2xs active:scale-95 transition-all shrink-0"
                       >
-                        <div className="flex items-start justify-between gap-1.5">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1">
-                              <span className="text-[10px] font-black text-slate-400 shrink-0">#{idx + 1}</span>
-                              <span className="font-bold text-[11.5px] text-slate-900 dark:text-slate-100 truncate">
-                                {row.pond_name}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[10px]">
-                              <span className="font-mono text-slate-400">{row.batch_no}</span>
-                              <span className="px-1.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 font-bold leading-tight">
-                                {row.species_name}
-                              </span>
-                            </div>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <span className="inline-block px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-black text-[#166534] dark:text-emerald-400 leading-none">
-                              {row.current_fish_count.toLocaleString("en-US")} টি
-                            </span>
-                          </div>
-                        </div>
+                        <Plus className="w-3 h-3 stroke-[2.5]" />
+                        <span>যোগ</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
-                        <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10px] px-1.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
-                          <span className="text-sky-700 dark:text-sky-400 font-bold">
-                            মাঝারি: {mediumFish > 0 ? `${mediumFish.toLocaleString("en-US")} টি` : "0"}
-                          </span>
-                          <span className="text-orange-600 dark:text-orange-400 font-bold">
-                            বড়: {largeFish > 0 ? `${largeFish.toLocaleString("en-US")} টি` : "0"}
-                          </span>
-                          <span className="text-slate-700 dark:text-slate-200 font-bold">
-                            ওজন: {row.avg_weight_display || "—"}
-                          </span>
-                          <span className="text-amber-700 dark:text-amber-400 font-bold">
-                            বায়োমাস: {Number(row.estimated_biomass_kg || 0).toLocaleString("en-US")} কেজি
-                          </span>
-                          <span className="text-sky-700 dark:text-sky-400 font-bold">
-                            আহরণ: {Number(row.harvested_kg || 0).toLocaleString("en-US")} কেজি
-                          </span>
-                        </div>
+            {/* C. FISH INLINE-EDITABLE MANUAL ENTRY TABLE */}
+            {showFishTable && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                <div className="px-2.5 md:px-3 py-1 md:py-1.5 bg-sky-50/80 dark:bg-sky-950/30 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px] font-black text-sky-800 dark:text-sky-300">
+                  <div className="flex items-center gap-1.5">
+                    <Fish className="w-3.5 h-3.5" />
+                    <span>মাছ বিক্রয় (টেবিলের ভেতরে তথ্য লিখে কার্টে যোগ করুন • ১ মণ = ৪০ কেজি)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={addManualFishRow}
+                    className="h-6 px-2 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>নতুন সারি</span>
+                  </button>
+                </div>
 
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            min="0.1"
-                            step="any"
-                            value={draft.qty}
-                            onChange={(e) => updateFishDraft(row, { qty: e.target.value })}
-                            placeholder="Qty"
-                            className="w-12 h-7 px-1 text-center font-bold text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-600 shrink-0"
-                          />
-                          <div className="flex-1 min-w-[68px]">
+                {/* Desktop Table (Inline Editable Columns) */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="table-header-brand bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white font-bold whitespace-nowrap">
+                        <th className="p-2 text-center w-10">ক্র:</th>
+                        <th className="p-2 min-w-[130px]">মাছের নাম *</th>
+                        <th className="p-2 min-w-[115px]">পুকুরের নাম</th>
+                        <th className="p-2 w-24">বয়স</th>
+                        <th className="p-2 w-24">ওজন</th>
+                        <th className="p-2 text-center w-20">পরিমাণ</th>
+                        <th className="p-2 text-center w-[112px]">একক</th>
+                        <th className="p-2 text-center w-24">দর (৳)</th>
+                        <th className="p-2 text-center w-24">অ্যাকশন</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {manualFishRows.map((row, idx) => (
+                        <tr
+                          key={row.rowId}
+                          className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors"
+                        >
+                          <td className="p-1.5 text-center font-bold text-slate-400">{idx + 1}</td>
+                          <td className="p-1.5">
+                            <input
+                              type="text"
+                              value={row.fish_name}
+                              onChange={(e) => updateManualFishRow(row.rowId, { fish_name: e.target.value })}
+                              placeholder="যেমন: রুই, পাঙ্গাশ"
+                              className="w-full h-7 px-2 font-semibold text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-600"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              type="text"
+                              value={row.pond_name}
+                              onChange={(e) => updateManualFishRow(row.rowId, { pond_name: e.target.value })}
+                              placeholder="যেমন: পুকুর ১"
+                              className="w-full h-7 px-2 font-medium text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-600"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              type="text"
+                              value={row.age}
+                              onChange={(e) => updateManualFishRow(row.rowId, { age: e.target.value })}
+                              placeholder="৪ মাস"
+                              className="w-full h-7 px-2 font-medium text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-600"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              type="text"
+                              value={row.weight}
+                              onChange={(e) => updateManualFishRow(row.rowId, { weight: e.target.value })}
+                              placeholder="১.২ কেজি"
+                              className="w-full h-7 px-2 font-medium text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-600"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="any"
+                              value={row.qty}
+                              onChange={(e) => updateManualFishRow(row.rowId, { qty: e.target.value })}
+                              placeholder="পরিমাণ"
+                              className="w-full h-7 px-1.5 text-center font-bold text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-600"
+                            />
+                          </td>
+                          <td className="p-1.5">
                             <CustomSelect
                               options={[
                                 { value: "Kg", label: "কেজি" },
+                                { value: "Mon", label: "মণ (৪০ কেজি)" },
                                 { value: "Gram", label: "গ্রাম" },
                                 { value: "Piece", label: "পিস" },
                               ]}
-                              value={draft.unit}
-                              onChange={(val) => updateFishDraft(row, { unit: String(val) })}
+                              value={row.unit}
+                              onChange={(val) => updateManualFishRow(row.rowId, { unit: String(val) })}
                               matchTriggerWidth={true}
                               searchThreshold={99}
-                              triggerClassName="h-7 min-h-7 px-1.5 py-0 text-[11px] font-bold rounded-lg"
+                              triggerClassName="h-7 min-h-7 px-2 py-0 text-[11px] font-bold rounded-lg"
                             />
-                          </div>
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={draft.rate}
-                            onChange={(e) => updateFishDraft(row, { rate: e.target.value })}
-                            placeholder="দর ৳"
-                            className="w-16 h-7 px-1 text-center font-bold text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 focus:outline-none focus:border-emerald-600 shrink-0"
-                          />
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={row.rate}
+                              onChange={(e) => updateManualFishRow(row.rowId, { rate: e.target.value })}
+                              placeholder="দর ৳"
+                              className="w-full h-7 px-1.5 text-center font-bold text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 focus:outline-none focus:border-emerald-600"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <div className="flex items-center justify-center gap-1 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => handleAddManualFishToCart(row)}
+                                className="h-7 px-2.5 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95 transition-all"
+                              >
+                                <Plus className="w-3 h-3 stroke-[2.5]" />
+                                <span>যোগ</span>
+                              </button>
+                              {manualFishRows.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => removeManualFishRow(row.rowId)}
+                                  title="সারি মুছুন"
+                                  className="h-7 w-7 rounded-lg bg-red-50 hover:bg-red-100 dark:bg-red-950/50 text-red-600 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Compact Editable View: Fish */}
+                <div className="md:hidden p-1.5 space-y-1.5 bg-slate-50/40 dark:bg-slate-950/20">
+                  {manualFishRows.map((row, idx) => (
+                    <div
+                      key={row.rowId}
+                      className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5 shadow-2xs"
+                    >
+                      <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
+                        <span>মাছ #{idx + 1}</span>
+                        {manualFishRows.length > 1 && (
                           <button
                             type="button"
-                            onClick={() => handleAddFishToCart(row)}
-                            className="h-7 px-2.5 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white font-bold text-[11px] flex items-center gap-0.5 cursor-pointer shadow-2xs active:scale-95 transition-all shrink-0"
+                            onClick={() => removeManualFishRow(row.rowId)}
+                            className="text-red-600 flex items-center gap-0.5"
                           >
-                            <Plus className="w-3 h-3 stroke-[2.5]" />
-                            <span>যোগ</span>
+                            <Trash2 className="w-3 h-3" /> মুছুন
                           </button>
-                        </div>
+                        )}
                       </div>
-                    );
-                  })}
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          type="text"
+                          value={row.fish_name}
+                          onChange={(e) => updateManualFishRow(row.rowId, { fish_name: e.target.value })}
+                          placeholder="মাছের নাম *"
+                          className="h-7 px-2 font-semibold text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={row.pond_name}
+                          onChange={(e) => updateManualFishRow(row.rowId, { pond_name: e.target.value })}
+                          placeholder="পুকুরের নাম"
+                          className="h-7 px-2 font-medium text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={row.age}
+                          onChange={(e) => updateManualFishRow(row.rowId, { age: e.target.value })}
+                          placeholder="বয়স (যেমন: ৪ মাস)"
+                          className="h-7 px-2 font-medium text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={row.weight}
+                          onChange={(e) => updateManualFishRow(row.rowId, { weight: e.target.value })}
+                          placeholder="ওজন (যেমন: ১ কেজি)"
+                          className="h-7 px-2 font-medium text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="any"
+                          value={row.qty}
+                          onChange={(e) => updateManualFishRow(row.rowId, { qty: e.target.value })}
+                          placeholder="পরিমাণ"
+                          className="w-14 h-7 px-1 text-center font-bold text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white shrink-0"
+                        />
+                        <div className="flex-1 min-w-[78px]">
+                          <CustomSelect
+                            options={[
+                              { value: "Kg", label: "কেজি" },
+                              { value: "Mon", label: "মণ (৪০ কেজি)" },
+                              { value: "Gram", label: "গ্রাম" },
+                              { value: "Piece", label: "পিস" },
+                            ]}
+                            value={row.unit}
+                            onChange={(val) => updateManualFishRow(row.rowId, { unit: String(val) })}
+                            matchTriggerWidth={true}
+                            searchThreshold={99}
+                            triggerClassName="h-7 min-h-7 px-1.5 py-0 text-[11px] font-bold rounded-lg"
+                          />
+                        </div>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={row.rate}
+                          onChange={(e) => updateManualFishRow(row.rowId, { rate: e.target.value })}
+                          placeholder="দর ৳"
+                          className="w-16 h-7 px-1 text-center font-bold text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shrink-0"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleAddManualFishToCart(row)}
+                          className="h-7 px-2.5 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white font-bold text-[11px] flex items-center gap-0.5 cursor-pointer shadow-2xs active:scale-95 transition-all shrink-0"
+                        >
+                          <Plus className="w-3 h-3 stroke-[2.5]" />
+                          <span>যোগ</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

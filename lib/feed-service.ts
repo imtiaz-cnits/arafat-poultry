@@ -684,27 +684,46 @@ export async function getFeedStockAndProfitability() {
 
   return {
     summary: {
-      total_purchased_bags: totalPurchasedBags,
-      total_purchased_cost: totalPurchasedCost,
-      total_sold_bags: totalSoldBags,
-      total_sales_revenue: totalSalesRevenue,
-      cogs_external_sales: cogsExternalSales,
-      gross_profit: grossProfit,
-      total_internally_issued_bags: totalIssuedBags,
-      total_internally_issued_cost: totalIssuedCost,
-      expected_inventory_bags: totalPurchasedBags - totalSoldBags - totalIssuedBags,
+      total_purchased_bags: Number(totalPurchasedBags.toFixed(2)),
+      total_purchased_cost: Number(totalPurchasedCost.toFixed(2)),
+      total_sold_bags: Number(totalSoldBags.toFixed(2)),
+      total_sales_revenue: Number(totalSalesRevenue.toFixed(2)),
+      cogs_external_sales: Number(cogsExternalSales.toFixed(2)),
+      gross_profit: Number(grossProfit.toFixed(2)),
+      total_internally_issued_bags: Number(totalIssuedBags.toFixed(2)),
+      total_internally_issued_cost: Number(totalIssuedCost.toFixed(2)),
+      expected_inventory_bags: Number(Math.max(0, totalPurchasedBags - totalSoldBags - totalIssuedBags).toFixed(2)),
     },
-    recent_internal_issues: internalIssues.slice(0, 15).map((iss) => ({
-      id: Number(iss.id),
-      issue_no: iss.issue_no,
-      product_name: iss.products?.product_name,
-      destination: iss.destination_name,
-      destination_type: iss.destination_type,
-      bags: Number(iss.bags),
-      total_kg: Number(iss.total_kg),
-      unit_cost_per_kg: Number(iss.unit_cost_per_kg),
-      total_cost: Number(iss.total_cost),
-      date: iss.date.toISOString().split("T")[0],
-    })),
+    recent_internal_issues: internalIssues.slice(0, 200).map((iss) => {
+      const rawNote = iss.note || "";
+      const timeMatch =
+        rawNote.match(/\[TIME:([^\]]+)\]/) ||
+        rawNote.match(/সময়:\s*([^|\[]+)/) ||
+        rawNote.match(/সময়:\s*([^|\[]+)/);
+      const feedingTime = timeMatch ? timeMatch[1].trim() : "—";
+      const suppMatch = rawNote.match(/\[FEED_SUPP:(\d+)\]/);
+      const cleanNote = rawNote
+        .replace(/\[FEED_SUPP:\d+\]/g, "")
+        .replace(/\[FEED_CAT:[A-Z]+\]/g, "")
+        .replace(/\[TIME:[^\]]+\]/g, "")
+        .replace(/\|\s*$/g, "")
+        .trim();
+
+      return {
+        id: Number(iss.id),
+        issue_no: iss.issue_no,
+        product_name: iss.products?.product_name,
+        destination: iss.destination_name,
+        destination_type: iss.destination_type,
+        bags: Number(Number(iss.bags).toFixed(2)),
+        total_kg: Number(Number(iss.total_kg).toFixed(2)),
+        unit_cost_per_kg: Number(Number(iss.unit_cost_per_kg).toFixed(2)),
+        total_cost: Number(Number(iss.total_cost).toFixed(2)),
+        date: iss.date.toISOString().split("T")[0],
+        feeding_time: feedingTime,
+        supplier_id: suppMatch ? parseInt(suppMatch[1], 10) : null,
+        note: cleanNote,
+      };
+    }),
   };
 }

@@ -553,27 +553,16 @@ export default function InvoicesPage() {
                           <Printer className="w-3.5 h-3.5" />
                         </button>
 
-                        {/* Delivery Challan Action - Strictly only if invoice has Tiles */}
-                        {Boolean(inv.has_tiles || inv.has_pending_tiles || inv.has_challan || (inv.challan_status && inv.challan_status !== "NOT_REQUIRED")) && (
+                        {/* Delivery Challan Action - Only if a challan exists */}
+                        {Boolean(inv.has_challan) && (
                           <button
                             type="button"
                             onClick={() => {
                               setChallanOrderId(inv.id);
                               setIsChallanModalOpen(true);
                             }}
-                            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${inv.has_challan
-                              ? "bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300"
-                              : inv.has_pending_tiles
-                                ? "bg-amber-100 hover:bg-amber-200 dark:bg-amber-950 text-amber-800 dark:text-amber-300 animate-pulse"
-                                : "bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300"
-                              }`}
-                            title={
-                              inv.has_challan
-                                ? `View Challan (${inv.challan_no})`
-                                : inv.has_pending_tiles
-                                  ? "Generate Delivery Challan for Tiles"
-                                  : "View Challan"
-                            }
+                            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300"
+                            title={`View Challan (${inv.challan_no})`}
                           >
                             <Truck className="w-3.5 h-3.5" />
                           </button>
@@ -812,25 +801,6 @@ export default function InvoicesPage() {
                       <tr key={d.id}>
                         <td className="font-medium p-[10px]">
                           <div>{d.product_name}</div>
-                          {(d.tile_size || d.sqft_per_box) && (
-                            <div className="flex items-center gap-1.5 mt-0.5">
-                              {d.tile_size && (
-                                <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
-                                  📐 {d.tile_size}
-                                </span>
-                              )}
-                              {d.sqft_per_box && (
-                                <span className="text-[9px] font-medium text-slate-500">
-                                  ({(d.quantity * d.sqft_per_box).toFixed(1)} Sft)
-                                </span>
-                              )}
-                              {d.grade && (
-                                <span className="text-[9px] font-bold text-emerald-600">
-                                  ★ {d.grade}
-                                </span>
-                              )}
-                            </div>
-                          )}
                         </td>
                         <td className="text-center font-bold whitespace-nowrap p-[10px]">
                           {formatTileOrItemQty(d.quantity, d)}

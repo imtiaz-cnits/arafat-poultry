@@ -674,43 +674,146 @@ export default function SupplierProfilePage({
                     </td>
                   </tr>
                 ) : (
-                  supplier.party_ledger_entries.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((ple, idx) => (
-                    <tr
-                      key={ple.id || idx}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
-                    >
-                      <td className="text-center font-bold text-slate-400 p-[10px]">{idx + 1}</td>
-                      <td className="text-slate-600 dark:text-slate-300 whitespace-nowrap p-[10px]">
-                        {ple.date ? new Date(ple.date).toLocaleDateString("en-GB") : "-"}
-                      </td>
-                      <td className="font-mono font-bold text-slate-800 dark:text-white whitespace-nowrap p-[10px]">
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                          {ple.reference_no || "-"}
-                        </span>
-                      </td>
-                      <td className="font-bold text-slate-700 dark:text-slate-300 p-[10px]">
-                        {ple.reference_no?.startsWith("EXC-") || ple.note?.includes("বিনিময়") ? (
-                          <span className="whitespace-nowrap inline-flex items-center shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60 inline-flex items-center gap-1">
-                            🔄 পণ্য বিনিময় (Exchange)
+                  supplier.party_ledger_entries.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((ple, idx) => {
+                    const parseMeta = (raw: string | null | undefined, tag: string) => {
+                      if (!raw) return null;
+                      const marker = `[${tag}:`;
+                      const i = raw.indexOf(marker);
+                      if (i === -1) return null;
+                      const end = raw.lastIndexOf("]");
+                      if (end <= i + marker.length) return null;
+                      try {
+                        return JSON.parse(raw.slice(i + marker.length, end));
+                      } catch {
+                        return null;
+                      }
+                    };
+                    const eexMeta = parseMeta(ple.note, "EEX_META");
+                    const eesMeta = parseMeta(ple.note, "EES_META");
+                    const cleanRawNote = (ple.note || "")
+                      .replace(/\|\s*\[EEX_META:[\s\S]*\]/g, "")
+                      .replace(/\|\s*\[EES_META:[\s\S]*\]/g, "")
+                      .replace(/\[EEX_META:[\s\S]*\]/g, "")
+                      .replace(/\[EES_META:[\s\S]*\]/g, "")
+                      .trim();
+                    const unitBn =
+                      eexMeta?.unit === "khacha"
+                        ? "খাঁচা"
+                        : eexMeta?.unit === "hali"
+                        ? "হালি"
+                        : "পিস";
+                    const isEggExchange =
+                      ple.reference_type === "FEED_EGG_EXCHANGE" ||
+                      ple.reference_no?.startsWith("EEX-") ||
+                      Boolean(eexMeta);
+                    const isEggSettlement =
+                      ple.reference_type === "FEED_EGG_SETTLEMENT" ||
+                      ple.reference_no?.startsWith("EES-") ||
+                      Boolean(eesMeta);
+                    const isEggCarryover = ple.reference_type === "FEED_EGG_CARRYOVER";
+                    const isFeedPurchase =
+                      ple.reference_type === "PURCHASE" && ple.reference_no?.startsWith("FEED-");
+
+                    return (
+                      <tr
+                        key={ple.id || idx}
+                        className="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                      >
+                        <td className="text-center font-bold text-slate-400 p-[10px]">
+                          {(currentPage - 1) * pageSize + idx + 1}
+                        </td>
+                        <td className="text-slate-600 dark:text-slate-300 whitespace-nowrap p-[10px]">
+                          {ple.date ? new Date(ple.date).toLocaleDateString("en-GB") : "-"}
+                        </td>
+                        <td className="font-mono font-bold text-slate-800 dark:text-white whitespace-nowrap p-[10px]">
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                            {ple.reference_no || "-"}
                           </span>
-                        ) : (
-                          ple.transaction_type
-                        )}
-                      </td>
-                      <td className="text-slate-500 dark:text-slate-400 min-w-[220px] whitespace-normal break-words p-[10px]">
-                        {ple.note || "-"}
-                      </td>
-                      <td className="text-right font-bold text-emerald-600 dark:text-emerald-400 p-[10px]">
-                        {ple.debit > 0 ? formatBdCurrency(ple.debit) : "-"}
-                      </td>
-                      <td className="text-right font-bold text-rose-600 dark:text-rose-400 p-[10px]">
-                        {ple.credit > 0 ? formatBdCurrency(ple.credit) : "-"}
-                      </td>
-                      <td className="text-right font-black text-slate-900 dark:text-white p-[10px]">
-                        {formatBdCurrency(ple.balance)}
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                        <td className="font-bold text-slate-700 dark:text-slate-300 p-[10px]">
+                          {isEggExchange ? (
+                            <span className="whitespace-nowrap inline-flex items-center shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60 gap-1">
+                              🥚 ডিম বিনিময় (Egg Barter)
+                            </span>
+                          ) : isEggSettlement ? (
+                            <span className="whitespace-nowrap inline-flex items-center shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700/60 gap-1">
+                              💵 অতিরিক্ত পাওনা শোধ
+                            </span>
+                          ) : isEggCarryover ? (
+                            <span className="whitespace-nowrap inline-flex items-center shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300 border border-sky-300 dark:border-sky-700/60 gap-1">
+                              🔁 পরবর্তী ফিডে সমন্বয়
+                            </span>
+                          ) : isFeedPurchase ? (
+                            <span className="whitespace-nowrap inline-flex items-center shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 gap-1">
+                              📦 ফিড ক্রয়
+                            </span>
+                          ) : ple.reference_no?.startsWith("EXC-") || ple.note?.includes("বিনিময়") ? (
+                            <span className="whitespace-nowrap inline-flex items-center shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60 gap-1">
+                              🔄 পণ্য বিনিময় (Exchange)
+                            </span>
+                          ) : (
+                            ple.transaction_type
+                          )}
+                        </td>
+                        <td className="text-slate-700 dark:text-slate-300 min-w-[260px] whitespace-normal break-words p-[10px]">
+                          {isEggExchange && eexMeta ? (
+                            <div className="space-y-1">
+                              <div className="font-bold text-slate-800 dark:text-white flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className="text-sky-700 dark:text-sky-400">
+                                  প্রদত্ত ডিম: {eexMeta.qty} {unitBn} ({Number(eexMeta.pieces || 0).toLocaleString("en-US")} পিস)
+                                </span>
+                                <span className="text-slate-300 dark:text-slate-600">•</span>
+                                <span>
+                                  দর: ৳{Number(eexMeta.rate || 0).toFixed(2)}/{unitBn}
+                                </span>
+                                <span className="text-slate-300 dark:text-slate-600">•</span>
+                                <span className="text-emerald-700 dark:text-emerald-400">
+                                  মোট: {formatBdCurrency(Number(eexMeta.total_value || ple.debit || 0))}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                {eexMeta.month && (
+                                  <span className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 font-semibold">
+                                    চুক্তির মাস: {eexMeta.month}
+                                  </span>
+                                )}
+                                {eexMeta.deducted_stock && (
+                                  <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-semibold">
+                                    ডিম স্টক থেকে সমন্বয়
+                                  </span>
+                                )}
+                                {eexMeta.user_note && (
+                                  <span className="text-slate-600 dark:text-slate-300">
+                                    নোট: {eexMeta.user_note}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ) : isEggSettlement && eesMeta ? (
+                            <div className="space-y-0.5">
+                              <div className="font-bold text-slate-800 dark:text-white">
+                                সরবরাহকারী {eesMeta.payment_method || "Cash"} মাধ্যমে অতিরিক্ত ডিমের পাওনা নগদ শোধ করেছেন
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                মাস: {eesMeta.month || "—"}{eesMeta.user_note ? ` • ${eesMeta.user_note}` : ""}
+                              </div>
+                            </div>
+                          ) : (
+                            cleanRawNote || "-"
+                          )}
+                        </td>
+                        <td className="text-right font-bold text-emerald-600 dark:text-emerald-400 p-[10px] whitespace-nowrap">
+                          {ple.debit > 0 ? formatBdCurrency(ple.debit) : "-"}
+                        </td>
+                        <td className="text-right font-bold text-rose-600 dark:text-rose-400 p-[10px] whitespace-nowrap">
+                          {ple.credit > 0 ? formatBdCurrency(ple.credit) : "-"}
+                        </td>
+                        <td className="text-right font-black text-slate-900 dark:text-white p-[10px] whitespace-nowrap">
+                          {formatBdCurrency(ple.balance)}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

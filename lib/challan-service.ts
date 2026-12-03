@@ -35,12 +35,11 @@ export function generateChallanNumber(): string {
 }
 
 /**
- * Checks if a category name signifies Tiles.
- * Uses category relationship rather than hardcoded IDs or product names.
+ * Legacy helper retained for API compatibility.
+ * Arafat Poultry & Fisheries is strictly Poultry & Fisheries (no tiles workflow).
  */
-export function isTilesCategoryName(categoryName?: string | null): boolean {
-  if (!categoryName) return false;
-  return categoryName.trim().toLowerCase().includes("tile");
+export function isTilesCategoryName(_categoryName?: string | null): boolean {
+  return false;
 }
 
 /**

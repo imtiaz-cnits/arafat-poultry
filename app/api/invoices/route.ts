@@ -92,23 +92,8 @@ export async function GET(req: NextRequest) {
         0
       );
 
-      const hasPendingTiles = o.order_details.some(
-        (d) => d.stock_lifecycle_state === "PENDING_CHALLAN"
-      );
-
-      const hasTiles =
-        o.challan_status !== "NOT_REQUIRED" ||
-        hasPendingTiles ||
-        !!o.challans ||
-        o.order_details.some(
-          (d) =>
-            d.stock_lifecycle_state === "DEDUCTED_AT_CHALLAN" ||
-            Boolean(d.products?.tile_size) ||
-            Boolean(d.products?.sqft_per_box) ||
-            (d.products?.product_name && d.products.product_name.toLowerCase().includes("tile")) ||
-            (d.products?.categories?.category_name &&
-              d.products.categories.category_name.toLowerCase().includes("tile"))
-        );
+      const hasPendingTiles = false;
+      const hasTiles = false;
 
       return {
         id: Number(o.id),

@@ -1,9 +1,13 @@
 import { create } from "zustand";
 
 export interface StockSourceMeta {
-  source_type: "EGG" | "CHICKEN" | "FISH";
+  source_type: "EGG" | "CHICKEN" | "FISH" | "FISH_MANUAL";
   source_id: number;
   egg_grade?: "LARGE" | "SMALL" | "BROKEN";
+  fish_name?: string;
+  pond_name?: string;
+  fish_age?: string;
+  fish_weight?: string;
 }
 
 export interface CartItem {
@@ -217,6 +221,7 @@ export const usePosStore = create<PosState>((set, get) => ({
             name.includes("ডিম");
           const isFish =
             item.stock_source?.source_type === "FISH" ||
+            item.stock_source?.source_type === "FISH_MANUAL" ||
             cat.includes("fish") ||
             cat.includes("মাছ");
 
@@ -231,7 +236,9 @@ export const usePosStore = create<PosState>((set, get) => ({
               newPrice = Number(base.toFixed(2));
             }
           } else if (isFish && (item.base_unit === "Kg" || !item.base_unit)) {
-            if (normUnit === "gram" || normUnit === "গ্রাম") {
+            if (normUnit === "mon" || normUnit === "মণ" || normUnit === "maund") {
+              newPrice = Number((base * 40).toFixed(2));
+            } else if (normUnit === "gram" || normUnit === "গ্রাম") {
               newPrice = Number((base / 1000).toFixed(3));
             } else if (normUnit === "kg" || normUnit === "কেজি") {
               newPrice = Number(base.toFixed(2));

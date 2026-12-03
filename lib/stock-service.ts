@@ -22,7 +22,8 @@ export type StockReferenceType =
   | "ADJUSTMENT"
   | "RETURN"
   | "PURCHASE_RETURN"
-  | "SALE_RETURN";
+  | "SALE_RETURN"
+  | "FEED_EGG_EXCHANGE";
 
 export interface RecordStockMovementParams {
   productId: bigint | number;

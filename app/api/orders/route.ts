@@ -16,6 +16,7 @@ import { calculateAgeInMonthsAndDays } from "@/lib/unit-service";
 import { parseFlockNoteMetadata, computeThreeStagePoultryMetrics } from "@/lib/poultry-service";
 import { parseFishBatchNoteMetadata, computeThreeStageFishMetrics } from "@/lib/fish-service";
 import { getStageAgeConfig } from "@/lib/age-stage-config";
+import { deductUnifiedEggStock } from "@/lib/egg-service";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +32,7 @@ function getUnitMultiplier(unit?: string): number {
   if (u === "hali" || u === "হালি") return 4;
   if (u === "dozen" || u === "dorjon" || u === "ডজন") return 12;
   if (u === "tray" || u === "khacha" || u === "খাঁচা") return 30;
+  if (u === "mon" || u === "মণ" || u === "maund") return 40;
   if (u === "gram" || u === "গ্রাম") return 0.001;
   return 1;
 }
@@ -92,7 +94,11 @@ export async function POST(req: NextRequest) {
       (item: any) =>
         item &&
         Number(item.quantity || 0) > 0 &&
-        (item.product_id > 0 || (item.stock_source && Number(item.stock_source.source_id) > 0))
+        (item.product_id > 0 ||
+          (item.stock_source &&
+            (Number(item.stock_source.source_id) > 0 ||
+              item.stock_source.source_type === "EGG" ||
+              item.stock_source.source_type === "FISH_MANUAL")))
     );
 
     if (validItems.length === 0) {
@@ -156,6 +162,7 @@ export async function POST(req: NextRequest) {
         const u = (unitLabel || "").toLowerCase();
         const match = allUnits.find((x) => {
           const n = (x.unit_name || "").toLowerCase();
+          if (u === "mon" || u === "মণ" || u === "maund") return n.includes("mon") || n.includes("মণ") || n.includes("kg") || n.includes("কেজি");
           if (u === "kg" || u === "কেজি" || u === "gram" || u === "গ্রাম") return n.includes("kg") || n.includes("কেজি");
           if (u === "tray" || u === "khacha" || u === "খাঁচা") return n.includes("tray") || n.includes("খাঁচা") || n.includes("ট্রে");
           if (u === "dozen" || u === "dorjon" || u === "ডজন") return n.includes("dozen") || n.includes("ডজন");
@@ -190,13 +197,19 @@ export async function POST(req: NextRequest) {
         stage: "MEDIUM" | "LARGE";
         saleQtyLabel: string;
         sellingPrice: number;
+        customNote?: string;
       }> = [];
 
-      // Step 0: Resolve & deduct farm stock for direct Stock-Table sales (EGG / CHICKEN / FISH)
+      const customerRecord = await tx.customers.findUnique({
+        where: { id: BigInt(customer_id) },
+        select: { customer_name: true },
+      });
+
+      // Step 0: Resolve & deduct farm stock for direct Stock-Table sales (EGG / CHICKEN / FISH / FISH_MANUAL)
       for (let i = 0; i < validItems.length; i++) {
         const item = validItems[i];
         const src = item.stock_source;
-        if (!src || !src.source_type || !src.source_id) continue;
+        if (!src || !src.source_type) continue;
 
         const rawQty = Number(item.quantity || 0);
         const u = String(item.unit || "").trim().toLowerCase();
@@ -204,105 +217,144 @@ export async function POST(req: NextRequest) {
 
         if (src.source_type === "EGG") {
           const reqPieces = Math.max(1, Math.round(rawQty * mult));
-          const col = await tx.egg_collections.findUnique({
-            where: { id: BigInt(src.source_id) },
-            include: { egg_collection_grades: true },
+          const eggRes = await deductUnifiedEggStock(tx, {
+            pieces: reqPieces,
+            unitPrice: reqPieces > 0 ? (rawQty * item.selling_price) / reqPieces : item.selling_price,
+            referenceType: "ORDER",
+            referenceNo: orderNumber,
+            date: invDate,
+            note: `বিক্রয় মেমো #${orderNumber}: ${rawQty} ${item.unit} (${reqPieces} পিস)`,
+            userId,
+            allowNegativeStock: false,
           });
-          if (!col) {
-            throw new Error("ডিম সংগ্রহের ভাউচার পাওয়া যায়নি!");
-          }
+          item.product_id = Number(eggRes.productId);
+          postSaleProductStockOverride.set(item.product_id, String(eggRes.remainingPieces));
+          sourceSyncedIndices.add(i);
+        } else if (src.source_type === "FISH_MANUAL") {
+          const fishName = String(src.fish_name || item.product_name || "মাছ").trim();
+          const pondName = String(src.pond_name || "পুকুর ১").trim();
+          const fishAge = String(src.fish_age || "—").trim();
+          const fishWeight = String(src.fish_weight || "—").trim();
 
-          const eggGrade: "LARGE" | "SMALL" | "BROKEN" = src.egg_grade || "LARGE";
-          if (eggGrade === "BROKEN") {
-            if (reqPieces > col.rejected_breakage) {
-              throw new Error(
-                `এই ভাউচারে ফাটা ও নষ্ট ডিম আছে ${col.rejected_breakage} টি, কিন্তু চাওয়া হয়েছে ${reqPieces} টি!`
-              );
-            }
-            const nextBrk = Math.max(0, col.rejected_breakage - reqPieces);
-            const nextTot = Math.max(col.accepted_quantity + nextBrk, col.total_collected - reqPieces);
-            await tx.egg_collections.update({
-              where: { id: col.id },
-              data: {
-                rejected_breakage: nextBrk,
-                total_collected: nextTot,
-              },
-            });
-
-            let brokenProd = await tx.products.findFirst({
-              where: {
-                status: { not: "deleted" },
-                OR: [
-                  { surface_finish: "EGG_BROKEN" },
-                  { product_name: { contains: "ফাটা" } },
-                ],
-              },
-            });
-            if (!brokenProd) {
-              brokenProd = await tx.products.create({
-                data: {
-                  product_name: item.product_name || "ফাটা ও নষ্ট ডিম",
-                  product_code: [`PRD-EGG-BRK-${Date.now().toString().slice(-4)}`],
-                  quantity: String(reqPieces),
-                  cost_price: String(item.price || 0),
-                  sell_price: String(item.selling_price || 6),
-                  status: "active",
-                  category_id: resolveCategoryId("EGG"),
-                  unit_id: resolveUnitId("Piece"),
-                  brand_id: brandId,
-                  user_id: BigInt(userId),
-                  surface_finish: "EGG_BROKEN",
-                  img_url: "/images/products/egg-cracked.svg",
-                },
-              });
-            } else if (parseFloat(brokenProd.quantity || "0") < reqPieces) {
-              await tx.products.update({
-                where: { id: brokenProd.id },
-                data: { quantity: String(reqPieces) },
-              });
-            }
-            item.product_id = Number(brokenProd.id);
+          let kgSold = 0;
+          let fishCount = 0;
+          if (u === "mon" || u === "মণ" || u === "maund") {
+            kgSold = Number((rawQty * 40).toFixed(3));
+          } else if (u === "kg" || u === "কেজি") {
+            kgSold = Number(rawQty.toFixed(3));
+          } else if (u === "gram" || u === "গ্রাম") {
+            kgSold = Number((rawQty / 1000).toFixed(3));
           } else {
-            const gradeKeyword = eggGrade === "SMALL" ? "grade b" : "grade a";
-            const gradeRow = col.egg_collection_grades.find((g) =>
-              g.grade_name.toLowerCase().includes(gradeKeyword)
-            );
-            const availPcs = gradeRow ? gradeRow.quantity_pieces : 0;
-            if (!gradeRow || reqPieces > availPcs) {
-              throw new Error(
-                `এই ভাউচারে পর্যাপ্ত ${eggGrade === "SMALL" ? "ছোট ডিম" : "বড় ডিম"} নেই! মজুদ: ${availPcs} পিস, চাওয়া হয়েছে: ${reqPieces} পিস।`
-              );
-            }
-
-            const nextGradePcs = Math.max(0, gradeRow.quantity_pieces - reqPieces);
-            const trayCap = gradeRow.tray_capacity || 30;
-            await tx.egg_collection_grades.update({
-              where: { id: gradeRow.id },
-              data: {
-                quantity_pieces: nextGradePcs,
-                trays_equivalent: new Prisma.Decimal((nextGradePcs / trayCap).toFixed(2)),
-              },
-            });
-
-            const nextAccepted = Math.max(0, col.accepted_quantity - reqPieces);
-            const nextTot = Math.max(nextAccepted + col.rejected_breakage, col.total_collected - reqPieces);
-            await tx.egg_collections.update({
-              where: { id: col.id },
-              data: {
-                accepted_quantity: nextAccepted,
-                total_collected: nextTot,
-              },
-            });
-
-            const targetProd = await tx.products.findUnique({ where: { id: gradeRow.product_id } });
-            if (targetProd && parseFloat(targetProd.quantity || "0") < reqPieces) {
-              await tx.products.update({
-                where: { id: targetProd.id },
-                data: { quantity: String(reqPieces) },
-              });
-            }
-            item.product_id = Number(gradeRow.product_id);
+            fishCount = Math.max(1, Math.round(rawQty));
+            kgSold = 0;
           }
+          const monEquivalent = Number((kgSold / 40).toFixed(3));
+          const lineTotal = Number((rawQty * item.selling_price).toFixed(2));
+
+          // Find or create Pond & Species & Batch for clean relational record in fish_harvests
+          let pond = await tx.fish_ponds.findFirst({
+            where: { pond_name: pondName },
+          });
+          if (!pond) {
+            pond = await tx.fish_ponds.create({
+              data: {
+                pond_code: `PND-${Date.now().toString().slice(-6)}-${i}`,
+                pond_name: pondName,
+                area_decimal: new Prisma.Decimal("0.00"),
+                water_depth_feet: new Prisma.Decimal("5.00"),
+                status: "ACTIVE",
+                user_id: BigInt(userId),
+              },
+            });
+          }
+
+          let species = await tx.fish_species.findFirst({
+            where: { species_name: fishName },
+          });
+          if (!species) {
+            species = await tx.fish_species.create({
+              data: {
+                species_name: fishName,
+                default_culture_days: 180,
+              },
+            });
+          }
+
+          let batch = await tx.fish_batches.findFirst({
+            where: { pond_id: pond.id, species_id: species.id },
+            orderBy: { id: "desc" },
+          });
+          if (!batch) {
+            batch = await tx.fish_batches.create({
+              data: {
+                batch_no: `FISH-${Date.now().toString().slice(-6)}-${i}`,
+                pond_id: pond.id,
+                species_id: species.id,
+                stocking_date: invDate,
+                fingerling_count: fishCount,
+                current_fish_count: 0,
+                status: "ACTIVE",
+                user_id: BigInt(userId),
+              },
+            });
+          }
+
+          const fishTag = `FISH_MANUAL:${species.id}:${pond.id}`;
+          let linkedProd = await tx.products.findFirst({
+            where: { surface_finish: fishTag, status: { not: "deleted" } },
+          });
+          if (!linkedProd) {
+            linkedProd = await tx.products.create({
+              data: {
+                product_name: `${fishName} (${pondName})`,
+                product_code: [`PRD-FSHM-${Date.now().toString().slice(-5)}-${i}`],
+                quantity: "0",
+                cost_price: "0",
+                sell_price: String(item.selling_price || 0),
+                status: "active",
+                category_id: resolveCategoryId("FISH"),
+                unit_id: resolveUnitId(item.unit),
+                brand_id: brandId,
+                user_id: BigInt(userId),
+                surface_finish: fishTag,
+                img_url: "/images/products/fish-rui.svg",
+              },
+            });
+          }
+
+          item.product_id = Number(linkedProd.id);
+          postSaleProductStockOverride.set(item.product_id, "0");
+
+          const fishMeta = {
+            fish_name: fishName,
+            pond_name: pondName,
+            age: fishAge,
+            weight: fishWeight,
+            qty: rawQty,
+            unit: item.unit || "Kg",
+            rate: item.selling_price,
+            total_amount: lineTotal,
+            kg_equivalent: kgSold,
+            mon_equivalent: monEquivalent,
+            customer_name: customerRecord?.customer_name || "",
+            order_no: orderNumber,
+            note: order_note || "",
+          };
+
+          pendingFishHarvests.push({
+            batchId: batch.id,
+            productId: linkedProd.id,
+            harvestType: "PARTIAL",
+            fishCount,
+            totalWeightKg: kgSold,
+            avgWeightKg: fishCount > 0 && kgSold > 0 ? kgSold / fishCount : 0,
+            costAllocated: lineTotal,
+            costPerKg: kgSold > 0 ? lineTotal / kgSold : item.selling_price,
+            stage: "LARGE",
+            saleQtyLabel: `${rawQty} ${item.unit}`,
+            sellingPrice: item.selling_price,
+            customNote: `বিক্রয় মেমো #${orderNumber} | [FISH_SALE_META:${JSON.stringify(fishMeta)}]`,
+          });
           sourceSyncedIndices.add(i);
         } else if (src.source_type === "CHICKEN") {
           const flock = await tx.poultry_flocks.findUnique({
@@ -407,7 +459,10 @@ export async function POST(req: NextRequest) {
 
           let kgSold = rawQty;
           let fishSold = 1;
-          if (u === "kg" || u === "কেজি") {
+          if (u === "mon" || u === "মণ" || u === "maund") {
+            kgSold = rawQty * 40;
+            fishSold = Math.max(1, Math.round((kgSold * 1000) / avgFishG));
+          } else if (u === "kg" || u === "কেজি") {
             kgSold = rawQty;
             fishSold = Math.max(1, Math.round((rawQty * 1000) / avgFishG));
           } else if (u === "gram" || u === "গ্রাম") {
@@ -693,7 +748,9 @@ export async function POST(req: NextRequest) {
             cost_allocated: new Prisma.Decimal(fh.costAllocated.toFixed(2)),
             cost_per_kg: new Prisma.Decimal(fh.costPerKg.toFixed(2)),
             date: invDate,
-            note: `বিক্রয় মেমো #${orderNumber} | [STAGE:${fh.stage}] | [SOLD_PCS:${fh.fishCount}] | বিক্রয়: ${fh.saleQtyLabel} @ ৳${fh.sellingPrice}`,
+            note:
+              fh.customNote ||
+              `বিক্রয় মেমো #${orderNumber} | [STAGE:${fh.stage}] | [SOLD_PCS:${fh.fishCount}] | বিক্রয়: ${fh.saleQtyLabel} @ ৳${fh.sellingPrice}`,
             user_id: BigInt(userId),
           },
         });

@@ -336,12 +336,7 @@ export default function ProductsPage() {
     }
   };
 
-  const selectedCatObj = categories.find((c) => String(c.id) === String(selectedCategory));
-  const isTilesSelected = Boolean(
-    selectedCatObj?.category_name &&
-    (selectedCatObj.category_name.toLowerCase().includes("tile") ||
-      selectedCatObj.category_name.toLowerCase().includes("টাইল"))
-  );
+  const isTilesSelected = false;
 
   const categoryOptions = [
     { value: "all", label: "All Categories" },
@@ -838,7 +833,7 @@ export default function ProductsPage() {
                       <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                         <span>{p.product_name}</span>
                       </div>
-                      {(p.tile_size || p.grade || p.sqft_per_box || p.surface_finish) && (
+                      {false && (p.tile_size || p.grade || p.sqft_per_box || p.surface_finish) && (
                         <div className="flex flex-wrap items-center gap-1 mt-1">
                           {p.tile_size && (
                             <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200/50 dark:border-rose-900/50">
@@ -884,7 +879,7 @@ export default function ProductsPage() {
                               : "bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
                           }`}
                       >
-                        {p.tile_size || p.pcs_per_box ? formatBoxAndPcs(p.quantity, p.pcs_per_box) : `${p.quantity} ${p.unit}`}
+                        {`${p.quantity} ${p.unit}`}
                       </span>
                     </td>
                     <td className="p-[10px] text-center">
@@ -947,7 +942,7 @@ export default function ProductsPage() {
                     <span>{p.product_name}</span>
                   </div>
                   <span className="whitespace-nowrap inline-flex items-center shrink-0 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-rose-50 text-rose-700">
-                    Stock: {p.tile_size || p.pcs_per_box ? formatBoxAndPcs(p.quantity, p.pcs_per_box) : `${p.quantity} ${p.unit}`}
+                    Stock: {`${p.quantity} ${p.unit}`}
                   </span>
                 </div>
 
@@ -955,7 +950,7 @@ export default function ProductsPage() {
                   {p.category} &bull; {p.brand} &bull; Code: {p.primary_code}
                 </p>
 
-                {(p.tile_size || p.grade || p.sqft_per_box) && (
+                {false && (p.tile_size || p.grade || p.sqft_per_box) && (
                   <div className="flex flex-wrap items-center gap-1 mb-2">
                     {p.tile_size && (
                       <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
@@ -1034,12 +1029,7 @@ export default function ProductsPage() {
 
       {/* Add / Edit Product Modal (Strict Rule 6.1 - 6.4) */}
       {modalOpen && (() => {
-        const selectedCategory = categories.find((c) => String(c.id) === String(formData.category_id));
-        const isTilesCategory = Boolean(
-          selectedCategory?.category_name &&
-          (selectedCategory.category_name.toLowerCase().includes("tile") ||
-            selectedCategory.category_name.toLowerCase().includes("টাইল"))
-        );
+        const isTilesCategory = false;
 
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4">
@@ -1079,7 +1069,7 @@ export default function ProductsPage() {
                       required
                       value={formData.product_name}
                       onChange={(e) => setFormData({ ...formData, product_name: e.target.value })}
-                      placeholder="e.g. Fresh Ceramics 60x60 Floor Tiles"
+                      placeholder="যেমন: লেয়ার ফিড ৫০ কেজি / তাজা ডিম / রুই মাছ"
                       className="w-full h-[42px] px-3.5 rounded-xl bg-white dark:bg-slate-800/90 text-xs text-slate-800 dark:text-white border-[1.5px] border-[#cbd5e1] dark:border-[#334155] focus:outline-none focus:border-emerald-600"
                     />
                   </div>
@@ -1514,70 +1504,11 @@ export default function ProductsPage() {
                           : "text-emerald-600"
                       }`}
                   >
-                    {viewingProduct.tile_size || viewingProduct.pcs_per_box ? formatBoxAndPcs(viewingProduct.quantity, viewingProduct.pcs_per_box) : `${viewingProduct.quantity} ${viewingProduct.unit}`}
+                    {`${viewingProduct.quantity} ${viewingProduct.unit}`}
                   </span>
                 </div>
               </div>
 
-              {/* Tiles Specific Information (if applicable) */}
-              {(viewingProduct.tile_size || viewingProduct.sqft_per_box || viewingProduct.grade || viewingProduct.surface_finish) && (
-                <div className="p-3.5 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-gradient-to-br from-rose-50/30 via-white to-slate-50/50 dark:from-rose-950/20 dark:via-slate-900 dark:to-slate-900 space-y-2.5">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-rose-800 dark:text-rose-300 border-b border-rose-100 dark:border-slate-800 pb-1.5">
-                    <Layers className="w-4 h-4 text-rose-600" />
-                    <span>Tiles Packaging & Specification</span>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    {viewingProduct.tile_size && (
-                      <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
-                        <span className="text-slate-400">Tile Size:</span>
-                        <span className="font-bold text-slate-800 dark:text-white">
-                          📐 {viewingProduct.tile_size}
-                        </span>
-                      </div>
-                    )}
-                    {viewingProduct.sqft_per_box && (
-                      <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
-                        <span className="text-slate-400">Sq.Ft / Box:</span>
-                        <span className="font-bold text-slate-800 dark:text-white">
-                          📦 {viewingProduct.sqft_per_box} Sft
-                        </span>
-                      </div>
-                    )}
-                    {viewingProduct.pcs_per_box && (
-                      <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
-                        <span className="text-slate-400">Pieces / Box:</span>
-                        <span className="font-bold text-slate-800 dark:text-white">
-                          {viewingProduct.pcs_per_box} Pcs
-                        </span>
-                      </div>
-                    )}
-                    {viewingProduct.grade && (
-                      <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
-                        <span className="text-slate-400">Grade:</span>
-                        <span className="font-bold text-amber-600">
-                          ★ {viewingProduct.grade}
-                        </span>
-                      </div>
-                    )}
-                    {viewingProduct.surface_finish && (
-                      <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800 col-span-2">
-                        <span className="text-slate-400">Surface Finish:</span>
-                        <span className="font-bold text-purple-600">
-                          ✨ {viewingProduct.surface_finish}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  {viewingProduct.sqft_per_box && viewingProduct.sell_price && Number(viewingProduct.sqft_per_box) > 0 && (
-                    <div className="pt-1 text-[11px] font-bold text-rose-700 dark:text-rose-400 flex justify-between">
-                      <span>Rate per Sq.Ft:</span>
-                      <span>৳{(Number(viewingProduct.sell_price) / Number(viewingProduct.sqft_per_box)).toFixed(2)} / Sft</span>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
 
             {/* Sticky Footer */}

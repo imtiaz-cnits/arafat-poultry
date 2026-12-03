@@ -56,22 +56,7 @@ export function ThermalReceiptModal({ receiptData, onClose, onOpenChallan }: Rec
 
   const totalDueWithPrevious = receiptData.due_amount + receiptData.previous_due_amount;
 
-  // Strict check: Only show Challan action if invoice contains Tiles items
-  const hasTiles =
-    receiptData.has_tiles === true
-      ? true
-      : receiptData.has_tiles === false
-      ? false
-      : Boolean(
-          (receiptData.challan_status && receiptData.challan_status !== "NOT_REQUIRED") ||
-          receiptData.details?.some(
-            (d) =>
-              Boolean(d.tile_size) ||
-              Boolean(d.sqft_per_box) ||
-              (d.product_name && d.product_name.toLowerCase().includes("tile")) ||
-              (d.category && d.category.toLowerCase().includes("tile"))
-          )
-        );
+  const hasTiles = false;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">

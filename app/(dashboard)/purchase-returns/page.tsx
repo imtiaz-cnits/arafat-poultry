@@ -621,7 +621,7 @@ function PurchaseReturnsManagementContent() {
                         <div className="font-bold text-slate-800 dark:text-white">{item.product_name}</div>
                         <div className="flex items-center gap-1 mt-0.5">
                           <span className="text-[10px] font-mono text-slate-400">Code: {item.product_code}</span>
-                          {item.tile_size && (
+                          {false && item.tile_size && (
                             <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
                               📐 {item.tile_size}
                             </span>
@@ -687,27 +687,8 @@ function PurchaseReturnsManagementContent() {
                   </td>
                   <td className="text-center font-bold text-slate-900 dark:text-white whitespace-nowrap p-[10px]">
                     {(() => {
-                      const hasTiles = filteredHistory.some((i) => Boolean(i.tile_size || i.pcs_per_box));
                       const totalQty = filteredHistory.reduce((acc, i) => acc + i.quantity, 0);
-                      if (hasTiles) {
-                        let totalBoxes = 0;
-                        let totalPcs = 0;
-                        filteredHistory.forEach((i) => {
-                          const isTile = Boolean(i.tile_size || i.pcs_per_box);
-                          if (isTile) {
-                            const { fullBoxes, pcs } = parseBoxAndPcs(i.quantity, i.pcs_per_box, i.tile_size);
-                            totalBoxes += fullBoxes;
-                            totalPcs += pcs;
-                          } else {
-                            totalPcs += i.quantity;
-                          }
-                        });
-                        if (totalBoxes > 0 && totalPcs > 0) return `${totalBoxes} Boxes ${totalPcs} Pcs`;
-                        if (totalBoxes > 0) return `${totalBoxes} Box${totalBoxes > 1 ? "es" : ""}`;
-                        if (totalPcs > 0) return `${totalPcs} Pcs`;
-                        return "0 Box";
-                      }
-                      return `${totalQty} Pcs`;
+                      return `${totalQty}`;
                     })()}
                   </td>
                   <td className="text-right font-black text-rose-700 dark:text-rose-400 text-sm p-[10px]">
@@ -1054,7 +1035,7 @@ function PurchaseReturnsManagementContent() {
                                   <span className="text-[10px] font-mono text-slate-400">
                                     Code: {item.product_code}
                                   </span>
-                                  {item.tile_size && (
+                                  {false && item.tile_size && (
                                     <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                                       📐 {item.tile_size}
                                     </span>
@@ -1407,11 +1388,6 @@ function PurchaseReturnsManagementContent() {
                       <td className="text-center text-slate-400 p-[10px]">1</td>
                       <td className="font-bold text-slate-800 dark:text-white p-[10px]">
                         {selectedReturnForQuickView.product_name}
-                        {selectedReturnForQuickView.tile_size && (
-                          <span className="ml-1.5 px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
-                            📐 {selectedReturnForQuickView.tile_size}
-                          </span>
-                        )}
                       </td>
                       <td className="text-center font-bold whitespace-nowrap p-[10px]">
                         {formatTileOrItemQty(selectedReturnForQuickView.quantity, selectedReturnForQuickView)}
@@ -1618,7 +1594,6 @@ function PurchaseReturnsManagementContent() {
                         </div>
                         <div className="text-[10px] text-slate-500">
                           Code: {selectedReturnForPrint.product_code}
-                          {selectedReturnForPrint.tile_size && ` | Size: ${selectedReturnForPrint.tile_size}`}
                         </div>
                       </td>
                       <td className="text-center font-bold whitespace-nowrap p-[10px]">

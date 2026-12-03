@@ -693,7 +693,7 @@ export function computeThreeStageFishMetrics(
 }
 
 export async function getFishFarmingDashboardData() {
-  const [ponds, species, batches, soldHarvests, fishSaleMovements, saleableFishProducts, allPondExpenses, batchExpenseAuditLogs, fishStageConfig] = await Promise.all([
+  const [ponds, species, batches, allFishHarvests, fishSaleMovements, saleableFishProducts, allPondExpenses, batchExpenseAuditLogs, fishStageConfig] = await Promise.all([
     prisma.fish_ponds.findMany({
       orderBy: { id: "desc" },
       include: {
@@ -712,12 +712,6 @@ export async function getFishFarmingDashboardData() {
       },
     }),
     prisma.fish_harvests.findMany({
-      where: {
-        OR: [
-          { harvest_no: { startsWith: "ORD-" } },
-          { note: { contains: "বিক্রয় মেমো" } },
-        ],
-      },
       orderBy: { id: "desc" },
       include: {
         fish_batches: {
@@ -725,7 +719,7 @@ export async function getFishFarmingDashboardData() {
         },
         products: true,
       },
-      take: 200,
+      take: 500,
     }),
     prisma.stock_movements.findMany({
       where: {
@@ -799,6 +793,143 @@ export async function getFishFarmingDashboardData() {
       computeThreeStageFishMetrics(age.totalDays, b.current_fish_count, noteMeta.initWeightNum, noteMeta.manualWeightNum, fishStageConfig)
     );
   }
+
+  const soldHarvests = allFishHarvests.filter(
+    (h) =>
+      h.harvest_no.startsWith("ORD-") ||
+      (h.note || "").includes("বিক্রয় মেমো") ||
+      (h.note || "").includes("[FISH_SALE_META:")
+  );
+
+  // Build structured fish_records for the simplified মাছের হিসাব ledger table
+  const parseFishSaleMeta = (note?: string | null) => {
+    if (!note) return null;
+    const marker = "[FISH_SALE_META:";
+    const idx = note.indexOf(marker);
+    if (idx === -1) return null;
+    const start = idx + marker.length;
+    const end = note.lastIndexOf("]");
+    if (end <= start) return null;
+    try {
+      return JSON.parse(note.slice(start, end));
+    } catch {
+      return null;
+    }
+  };
+
+  // Resolve linked orders & customers for fish_records (enables clickable memo, customer profile link & live due collect!)
+  const candidateOrderNos = new Set<string>();
+  const candidateOrderIds = new Set<bigint>();
+  for (const h of allFishHarvests) {
+    const meta = parseFishSaleMeta(h.note);
+    if (meta?.order_id && !isNaN(Number(meta.order_id))) {
+      candidateOrderIds.add(BigInt(meta.order_id));
+    }
+    if (h.harvest_no) {
+      candidateOrderNos.add(h.harvest_no);
+      const baseNo = h.harvest_no.replace(/-\d+$/, "");
+      if (baseNo && baseNo !== h.harvest_no) candidateOrderNos.add(baseNo);
+    }
+  }
+
+  const linkedOrders =
+    candidateOrderNos.size > 0 || candidateOrderIds.size > 0
+      ? await prisma.orders.findMany({
+          where: {
+            OR: [
+              ...(candidateOrderNos.size > 0 ? [{ order_no: { in: Array.from(candidateOrderNos) } }] : []),
+              ...(candidateOrderIds.size > 0 ? [{ id: { in: Array.from(candidateOrderIds) } }] : []),
+            ],
+          },
+          select: {
+            id: true,
+            order_no: true,
+            customer_id: true,
+            paid_amount: true,
+            due_amount: true,
+            customers: {
+              select: {
+                id: true,
+                customer_name: true,
+                mobile: true,
+                previous_due_amount: true,
+              },
+            },
+          },
+        })
+      : [];
+
+  const orderByNo = new Map<string, (typeof linkedOrders)[number]>();
+  const orderById = new Map<number, (typeof linkedOrders)[number]>();
+  for (const o of linkedOrders) {
+    if (o.order_no) orderByNo.set(o.order_no, o);
+    orderById.set(Number(o.id), o);
+  }
+
+  const fishRecords = allFishHarvests.map((h) => {
+    const meta = parseFishSaleMeta(h.note);
+    const totalWeightKg = Number(meta?.kg_equivalent ?? h.total_weight_kg ?? 0);
+    const monEquivalent = Number(
+      meta?.mon_equivalent ?? (totalWeightKg > 0 ? Number((totalWeightKg / 40).toFixed(3)) : 0)
+    );
+    const unit = String(meta?.unit || (totalWeightKg > 0 ? "Kg" : "Piece"));
+    const qty = Number(
+      meta?.qty ?? (totalWeightKg > 0 ? totalWeightKg : h.fish_count || 0)
+    );
+    const rate = Number(meta?.rate ?? h.cost_per_kg ?? 0);
+    const totalAmount = Number(
+      meta?.total_amount ?? (Number(h.cost_allocated || 0) || Number((qty * rate).toFixed(2)))
+    );
+
+    const rawNote = h.note || "";
+    const cleanFallbackNote = rawNote.replace(/\[FISH_SALE_META:[\s\S]*\]/, "").trim();
+
+    const baseNo = h.harvest_no ? h.harvest_no.replace(/-\d+$/, "") : "";
+    const matchedOrder =
+      (meta?.order_id ? orderById.get(Number(meta.order_id)) : undefined) ||
+      orderByNo.get(h.harvest_no) ||
+      (baseNo ? orderByNo.get(baseNo) : undefined);
+
+    const orderDue = matchedOrder ? Number(Number(matchedOrder.due_amount || 0).toFixed(2)) : 0;
+    const customerTotalDue = matchedOrder?.customers
+      ? Number((parseFloat(matchedOrder.customers.previous_due_amount || "0") || 0).toFixed(2))
+      : 0;
+
+    return {
+      id: Number(h.id),
+      harvest_no: h.harvest_no,
+      order_id: matchedOrder ? Number(matchedOrder.id) : null,
+      order_no: matchedOrder?.order_no || null,
+      customer_id: matchedOrder?.customers ? Number(matchedOrder.customers.id) : null,
+      customer_name: String(
+        matchedOrder?.customers?.customer_name || meta?.customer_name || "নগদ কাস্টমার"
+      ),
+      customer_mobile: String(matchedOrder?.customers?.mobile || ""),
+      due_amount: orderDue,
+      customer_total_due: customerTotalDue,
+      date: h.date.toISOString().split("T")[0],
+      fish_name: String(
+        meta?.fish_name || h.fish_batches?.fish_species?.species_name || h.products?.product_name || "মাছ"
+      ),
+      pond_name: sanitizeFishPondName(
+        String(meta?.pond_name || h.fish_batches?.fish_ponds?.pond_name || "সাধারণ পুকুর")
+      ),
+      age: String(meta?.age || "—"),
+      weight: String(
+        meta?.weight ||
+          (Number(h.avg_weight_kg || 0) > 0 ? `${Number(h.avg_weight_kg).toFixed(2)} কেজি` : "—")
+      ),
+      qty,
+      unit,
+      kg_equivalent: Number(totalWeightKg.toFixed(3)),
+      mon_equivalent: Number(monEquivalent.toFixed(3)),
+      fish_count: Number(h.fish_count || 0),
+      rate: Number(rate.toFixed(2)),
+      total_amount: Number(totalAmount.toFixed(2)),
+      note: String(meta?.note ?? cleanFallbackNote),
+      is_manual_sale: Boolean(meta),
+    };
+  });
 
   // Build unified sold-fish harvest list (only sold fish count as harvests)
   const recordedHarvestOrderKeys = new Set<string>();
@@ -1166,6 +1297,7 @@ export async function getFishFarmingDashboardData() {
     })),
     batches: enrichedBatches,
     recent_harvests: unifiedSoldHarvests.slice(0, 100),
+    fish_records: fishRecords,
     saleable_fish_products: saleableFishProducts.map((p) => ({
       id: Number(p.id),
       product_name: p.product_name,

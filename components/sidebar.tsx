@@ -29,6 +29,7 @@ import {
   Scale,
   Activity,
   History,
+  ArrowRightLeft,
 } from "lucide-react";
 import { useState, useEffect, useRef, useMemo } from "react";
 
@@ -66,20 +67,15 @@ export const NAV_ITEMS: NavItem[] = [
     icon: Truck,
   },
   {
-    id: "stock",
-    label: "স্টক",
-    icon: Package,
-    children: [
-      { label: "মুরগির স্টক", href: "/stock/chicken", icon: Package },
-      { label: "ডিমের স্টক", href: "/stock/eggs", icon: Egg },
-      { label: "মাছের স্টক", href: "/stock/fish", icon: Fish },
-      { label: "ফিডের স্টক", href: "/feed", icon: Boxes },
-    ],
-  },
-  {
     id: "poultry",
     label: "মুরগির হিসাব",
     href: "/chicken",
+    icon: Package,
+  },
+  {
+    id: "stock_eggs",
+    label: "ডিমের স্টক",
+    href: "/stock/eggs",
     icon: Egg,
   },
   {
@@ -87,6 +83,18 @@ export const NAV_ITEMS: NavItem[] = [
     label: "মাছের হিসাব",
     href: "/fish",
     icon: Fish,
+  },
+  {
+    id: "stock_feed",
+    label: "ফিডের স্টক",
+    href: "/feed",
+    icon: Boxes,
+  },
+  {
+    id: "feed_egg_exchange",
+    label: "ডিম বিনিময়",
+    href: "/feed-egg-exchange",
+    icon: ArrowRightLeft,
   },
   {
     id: "suppliers",
@@ -224,7 +232,9 @@ export function Sidebar({
       pos: "sales-portal",
       poultry: "poultry",
       fish: "fish",
-      stock: "stock",
+      stock_eggs: "stock_eggs",
+      stock_feed: "stock_feed",
+      feed_egg_exchange: "feed_egg_exchange",
       memo: "memo",
       suppliers: "suppliers",
       purchases: "purchases",
