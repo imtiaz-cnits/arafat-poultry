@@ -1,17 +1,72 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { requireAuth } from "@/lib/auth";
+import { isProtectedSuperAdmin } from "@/lib/roles";
 
 export const dynamic = "force-dynamic";
 
-// GET: All Invoices (Newest First, Rule 4.1)
+// GET: All Invoices (Newest First, Rule 4.1) + Super Admin Deleted Invoices Archive (?deleted=true)
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search")?.trim().toLowerCase();
     const customerId = searchParams.get("customer_id");
     const status = searchParams.get("status"); // 'Paid', 'Due', 'Partial'
+    const showDeleted = searchParams.get("deleted") === "true";
     const limitParam = searchParams.get("limit");
     const limit = limitParam && limitParam !== "all" && !isNaN(Number(limitParam)) ? Number(limitParam) : undefined;
+
+    // Super Admin ONLY: Deleted Invoices Archive
+    if (showDeleted) {
+      const authResult = await requireAuth(req);
+      if (authResult.errorResponse) return authResult.errorResponse;
+      if (!isProtectedSuperAdmin(authResult.user)) {
+        return NextResponse.json(
+          { status: "fail", message: "শুধুমাত্র সুপার অ্যাডমিন ডিলিটেড ইনভয়েস দেখতে পারবেন!" },
+          { status: 403 }
+        );
+      }
+
+      const logs = await prisma.audit_logs.findMany({
+        where: {
+          entity_type: "DELETED_INVOICE",
+          action: "DELETE",
+        },
+        orderBy: { id: "desc" },
+        take: limit || 500,
+      });
+
+      let deletedInvoices = logs
+        .map((log) => {
+          try {
+            const snap = log.old_values ? JSON.parse(log.old_values) : null;
+            if (!snap) return null;
+            return {
+              ...snap,
+              archive_id: Number(log.id),
+              deleted_at: snap.deleted_at || log.created_at.toISOString(),
+            };
+          } catch {
+            return null;
+          }
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      if (search) {
+        deletedInvoices = deletedInvoices.filter(
+          (inv: any) =>
+            String(inv.order_no || "").toLowerCase().includes(search) ||
+            String(inv.customer_name || "").toLowerCase().includes(search) ||
+            String(inv.customer_mobile || "").includes(search) ||
+            String(inv.deleted_by_name || "").toLowerCase().includes(search)
+        );
+      }
+
+      return NextResponse.json({
+        status: "success",
+        data: deletedInvoices,
+      });
+    }
 
     const where: any = {};
     if (customerId) where.customer_id = BigInt(customerId);

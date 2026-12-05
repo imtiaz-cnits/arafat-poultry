@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { formatBdCurrency } from "@/lib/utils";
+import { isProtectedSuperAdmin } from "@/lib/roles";
 import { formatBoxAndPcs, formatTileOrItemQty, formatOrderQty } from "@/lib/tiles-calculator";
 import { ThermalReceiptModal } from "@/components/pos/thermal-receipt";
 
@@ -81,9 +82,21 @@ interface Invoice {
   }>;
 }
 
+interface DeletedInvoice extends Invoice {
+  archive_id: number;
+  deleted_at: string;
+  deleted_by_id?: number;
+  deleted_by_name?: string;
+  deleted_by_role?: string;
+}
+
 export default function InvoicesPage() {
   const { toast } = useToast();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [deletedInvoices, setDeletedInvoices] = useState<DeletedInvoice[]>([]);
+  const [loadingDeleted, setLoadingDeleted] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [selectedDeletedInvoice, setSelectedDeletedInvoice] = useState<DeletedInvoice | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -115,11 +128,54 @@ export default function InvoicesPage() {
   const [invoiceToDelete, setInvoiceToDelete] = useState<Invoice | null>(null);
   const [isDeletingInvoice, setIsDeletingInvoice] = useState(false);
 
-  const handleDeleteInvoice = (inv: Invoice) => {
-    if (Number(inv.paid_amount || 0) > 0) {
-      toast.error("এই চালানে লেনদেন/টাকা পরিশোধ বিদ্যমান থাকায় চালানটি মুছে ফেলা সম্ভব নয়!", "মুছে ফেলা অসম্ভব");
-      return;
+  // Detect Super Admin role (ONLY Super Admin can see Deleted tab)
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem("user");
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (isProtectedSuperAdmin(parsed)) setIsSuperAdmin(true);
+      }
+    } catch {}
+
+    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+    fetch("/api/users/profile", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: "no-store",
+    })
+      .then((res) => res.json())
+      .then((json) => {
+        if (json?.status === "success" && json.data) {
+          setIsSuperAdmin(isProtectedSuperAdmin(json.data));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const loadDeletedInvoices = async () => {
+    try {
+      setLoadingDeleted(true);
+      const res = await fetch(`/api/invoices?deleted=true&search=${encodeURIComponent(search)}`, {
+        cache: "no-store",
+      });
+      const data = await res.json();
+      if (res.ok && data.status === "success" && Array.isArray(data.data)) {
+        setDeletedInvoices(data.data);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoadingDeleted(false);
     }
+  };
+
+  useEffect(() => {
+    if (isSuperAdmin) {
+      loadDeletedInvoices();
+    }
+  }, [isSuperAdmin, search]);
+
+  const handleDeleteInvoice = (inv: Invoice) => {
     setInvoiceToDelete(inv);
   };
 
@@ -132,7 +188,10 @@ export default function InvoicesPage() {
       if (res.ok && data.status === "success") {
         toast.success(data.message || "চালান সফলভাবে মুছে ফেলা হয়েছে!", "সফল");
         setInvoiceToDelete(null);
-        loadInvoices();
+        await loadInvoices();
+        if (isSuperAdmin) {
+          await loadDeletedInvoices();
+        }
       } else {
         toast.error(data.message || "চালান মুছে ফেলা যায়নি", "ব্যর্থ");
       }
@@ -317,8 +376,13 @@ export default function InvoicesPage() {
     return true;
   });
 
+  const isDeletedTab = isSuperAdmin && statusFilter === "deleted";
+  const filteredDeletedInvoices = deletedInvoices.filter((inv) =>
+    matchesInvoiceCategory(inv, categoryFilter)
+  );
   const startIndex = (currentPage - 1) * pageSize;
   const displayedInvoices = filteredInvoices.slice(startIndex, startIndex + pageSize);
+  const displayedDeletedInvoices = filteredDeletedInvoices.slice(startIndex, startIndex + pageSize);
 
   const totalSalesRevenue = invoices.reduce((sum, inv) => sum + inv.net_payable, 0);
   const totalSalesDue = invoices.reduce((sum, inv) => sum + inv.due_amount, 0);
@@ -428,11 +492,168 @@ export default function InvoicesPage() {
                 {tab.label}
               </button>
             ))}
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("deleted");
+                  setCurrentPage(1);
+                  loadDeletedInvoices();
+                }}
+                className={`h-[32px] px-3.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                  statusFilter === "deleted"
+                    ? "bg-rose-600 text-white shadow-xs"
+                    : "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60 hover:bg-rose-100 dark:hover:bg-rose-950/70"
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Deleted</span>
+                {deletedInvoices.length > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                      statusFilter === "deleted"
+                        ? "bg-white/20 text-white"
+                        : "bg-rose-200/80 dark:bg-rose-900 text-rose-800 dark:text-rose-200"
+                    }`}
+                  >
+                    {deletedInvoices.length}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
         </div>
       </div>
 
-      {/* 3. Desktop Table (Strict Marss Corp Rule: Solid Emerald Header #15803d) */}
+      {/* 3. Desktop Table (Active Invoices OR Super Admin Deleted Invoices) */}
+      {isDeletedTab ? (
+        <div className="hidden md:block bg-white dark:bg-[#0f172a] rounded-2xl border border-rose-200 dark:border-rose-900/60 shadow-xs overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-gradient-to-r from-rose-800 via-rose-700 to-red-700 text-white font-bold whitespace-nowrap">
+                  <th className="text-center w-[50px] p-[10px]">ক্র: নং</th>
+                  <th className="p-[10px]">মেমো নং ও তারিখ</th>
+                  <th className="p-[10px]">কাস্টমার</th>
+                  <th className="text-center p-[10px]">আইটেম</th>
+                  <th className="text-right p-[10px]">পরিশোধযোগ্য</th>
+                  <th className="text-right p-[10px]">পরিশোধিত</th>
+                  <th className="text-right p-[10px]">বকেয়া</th>
+                  <th className="p-[10px]">ডিলিট করেছেন ও সময়</th>
+                  <th className="text-center w-24 p-[10px]">অ্যাকশন</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {loadingDeleted ? (
+                  <tr>
+                    <td colSpan={9} className="text-center text-slate-400 p-8">
+                      <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-rose-600" />
+                      <span>ডিলিটেড ইনভয়েস লোড হচ্ছে...</span>
+                    </td>
+                  </tr>
+                ) : displayedDeletedInvoices.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="text-center text-slate-400 font-bold p-8">
+                      কোনো ডিলিটেড ইনভয়েস পাওয়া যায়নি।
+                    </td>
+                  </tr>
+                ) : (
+                  displayedDeletedInvoices.map((inv, idx) => (
+                    <tr
+                      key={inv.archive_id || inv.id}
+                      className="hover:bg-rose-50/40 dark:hover:bg-rose-950/20 transition-colors"
+                    >
+                      <td className="text-center font-bold text-slate-500 p-[10px]">
+                        {startIndex + idx + 1}
+                      </td>
+                      <td className="p-[10px]">
+                        <div className="font-bold text-rose-700 dark:text-rose-400 font-mono text-xs flex items-center gap-1.5">
+                          <span>{inv.order_no}</span>
+                          <span className="px-1.5 py-0.2 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[9px] font-black uppercase">
+                            DELETED
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
+                          <Calendar className="w-3 h-3" />
+                          <span>{inv.invoice_date || "N/A"}</span>
+                        </div>
+                      </td>
+                      <td className="p-[10px]">
+                        {inv.customer_id ? (
+                          <Link
+                            href={`/customers/${inv.customer_id}`}
+                            className="font-bold text-slate-800 dark:text-slate-200 hover:underline block"
+                          >
+                            {inv.customer_name}
+                          </Link>
+                        ) : (
+                          <div className="font-bold text-slate-800 dark:text-slate-200">
+                            {inv.customer_name}
+                          </div>
+                        )}
+                        <div className="text-[10px] text-slate-400">{inv.customer_mobile}</div>
+                      </td>
+                      <td className="text-center p-[10px]">
+                        <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-bold text-[11px] text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                          {(inv.details || []).length} আইটেম ({inv.total_items})
+                        </span>
+                      </td>
+                      <td className="text-right font-black text-slate-900 dark:text-white p-[10px] whitespace-nowrap">
+                        {formatBdCurrency(inv.net_payable)}
+                      </td>
+                      <td className="text-right font-bold text-emerald-600 dark:text-emerald-400 p-[10px] whitespace-nowrap">
+                        {formatBdCurrency(inv.paid_amount)}
+                      </td>
+                      <td className="text-right font-black text-rose-600 p-[10px] whitespace-nowrap">
+                        {formatBdCurrency(inv.due_amount)}
+                      </td>
+                      <td className="p-[10px] whitespace-nowrap">
+                        <div className="font-bold text-slate-700 dark:text-slate-200">
+                          {inv.deleted_by_name || "Admin"}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          {inv.deleted_at
+                            ? new Date(inv.deleted_at).toLocaleString("en-GB", {
+                                day: "2-digit",
+                                month: "2-digit",
+                                year: "2-digit",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })
+                            : "—"}
+                        </div>
+                      </td>
+                      <td className="text-center p-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDeletedInvoice(inv)}
+                          className="h-7 px-2.5 rounded-lg bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-bold text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          title="ডিলিটেড ইনভয়েস বিস্তারিত দেখুন"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>View</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <Pagination
+            currentPage={currentPage}
+            totalItems={filteredDeletedInvoices.length}
+            pageSize={pageSize}
+            onPageChange={setCurrentPage}
+            onPageSizeChange={(newSize) => {
+              setPageSize(newSize);
+              setCurrentPage(1);
+            }}
+            pageSizeOptions={[20, 50, 100, 200, 500]}
+          />
+        </div>
+      ) : (
       <div className="hidden md:block bg-white dark:bg-[#0f172a] rounded-2xl border border-[#cbd5e1] dark:border-[#334155] shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
@@ -624,8 +845,65 @@ export default function InvoicesPage() {
           pageSizeOptions={[20, 50, 100, 200, 500]}
         />
       </div>
+      )}
 
       {/* 4. Mobile Card View */}
+      {isDeletedTab ? (
+        <div className="block md:hidden space-y-2.5">
+          {displayedDeletedInvoices.length === 0 ? (
+            <div className="bg-white dark:bg-[#0f172a] p-8 rounded-2xl border border-rose-200 dark:border-rose-900/50 text-center text-xs font-bold text-slate-400">
+              কোনো ডিলিটেড ইনভয়েস পাওয়া যায়নি।
+            </div>
+          ) : (
+            displayedDeletedInvoices.map((inv) => (
+              <div
+                key={inv.archive_id || inv.id}
+                className="bg-white dark:bg-[#0f172a] p-3.5 rounded-2xl border border-rose-200 dark:border-rose-900/60 shadow-xs space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-mono font-bold text-xs text-rose-700 dark:text-rose-400">
+                      {inv.order_no}
+                    </div>
+                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      {inv.customer_name} ({inv.customer_mobile})
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      ডিলিট: {inv.deleted_by_name || "Admin"} • {inv.invoice_date || "—"}
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-black uppercase">
+                    DELETED
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-[#1e293b] p-2 rounded-xl">
+                  <div>
+                    <span className="text-[10px] text-slate-400 block">মোট মূল্য:</span>
+                    <span className="font-bold">{formatBdCurrency(inv.net_payable)}</span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] text-slate-400 block">পরিশোধিত / বকেয়া:</span>
+                    <span className="font-bold text-emerald-600">{formatBdCurrency(inv.paid_amount)}</span>{" "}
+                    / <span className="font-bold text-rose-600">{formatBdCurrency(inv.due_amount)}</span>
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDeletedInvoice(inv)}
+                    className="h-[32px] w-full px-3 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>কুইক ভিউ (বিস্তারিত দেখুন)</span>
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
       <div className="block md:hidden space-y-2.5">
         {displayedInvoices.map((inv) => (
           <div
@@ -732,6 +1010,184 @@ export default function InvoicesPage() {
           />
         </div>
       </div>
+      )}
+
+      {/* DELETED INVOICE QUICK VIEW MODAL (Super Admin Only) */}
+      {selectedDeletedInvoice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4 animate-in fade-in duration-200">
+          <div className="w-full max-w-2xl bg-white dark:bg-[#0f172a] rounded-[16px] shadow-2xl overflow-hidden border border-[#cbd5e1] dark:border-[#334155] max-h-[90vh] flex flex-col">
+            <div className="modal-header-brand bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] px-5 py-3.5 flex items-center justify-between text-white shrink-0">
+              <div className="flex items-center gap-2">
+                <Receipt className="w-5 h-5 text-white" />
+                <div>
+                  <h3 className="text-sm font-bold tracking-wide uppercase m-0 text-white">
+                    ডিলিটেড ইনভয়েস বিবরণী: {selectedDeletedInvoice.order_no}
+                  </h3>
+                  <p className="text-[11px] text-emerald-100 m-0">
+                    ডিলিট করেছেন: {selectedDeletedInvoice.deleted_by_name || "Admin"} •{" "}
+                    {selectedDeletedInvoice.deleted_at
+                      ? new Date(selectedDeletedInvoice.deleted_at).toLocaleString("en-GB")
+                      : ""}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDeletedInvoice(null)}
+                className="w-[28px] h-[28px] rounded-full bg-[#dc2626] hover:bg-red-700 text-white flex items-center justify-center cursor-pointer transition-colors shadow-xs"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>
+                  এই মেমোটি মুছে ফেলা হয়েছে এবং এর সংশ্লিষ্ট সকল পণ্যের স্টক, কাস্টমারের বকেয়া/লেজার ও টাকার হিসাব স্বয়ংক্রিয়ভাবে ফেরত/সমন্বয় করা হয়েছে।
+                </span>
+              </div>
+
+              {/* Customer & Meta Info */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 dark:bg-[#1e293b] p-3.5 rounded-xl border border-[#cbd5e1] dark:border-[#334155]">
+                <div className="space-y-0.5">
+                  <span className="text-slate-400 block text-[10px]">কাস্টমার:</span>
+                  <strong className="text-slate-900 dark:text-white font-bold text-sm block">
+                    {selectedDeletedInvoice.customer_name}
+                  </strong>
+                  {selectedDeletedInvoice.customer_mobile && (
+                    <div className="text-slate-500 font-mono">
+                      মোবাইল: {selectedDeletedInvoice.customer_mobile}
+                    </div>
+                  )}
+                  {selectedDeletedInvoice.customer_address && (
+                    <div className="text-slate-400 text-[11px]">
+                      ঠিকানা: {selectedDeletedInvoice.customer_address}
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-0.5 sm:text-right">
+                  <span className="text-slate-400 block text-[10px]">মেমো তথ্য:</span>
+                  <div>
+                    ইনভয়েস তারিখ: <strong>{selectedDeletedInvoice.invoice_date || "N/A"}</strong>
+                  </div>
+                  <div className="text-slate-500">
+                    ক্যাশিয়ার: <strong>{selectedDeletedInvoice.cashier || "Admin"}</strong>
+                  </div>
+                  <div className="text-slate-500">
+                    পেমেন্ট মাধ্যম: <strong>{selectedDeletedInvoice.payment_method || "Cash"}</strong> • স্ট্যাটাস:{" "}
+                    <strong>{selectedDeletedInvoice.payment_status}</strong>
+                  </div>
+                </div>
+              </div>
+
+              {/* Deleted Invoice Line Items Table */}
+              <div className="rounded-xl border border-[#cbd5e1] dark:border-[#334155] overflow-hidden">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-slate-100 dark:bg-[#1e293b] font-bold text-slate-700 dark:text-slate-200">
+                    <tr>
+                      <th className="p-[10px] text-center w-10">ক্র:</th>
+                      <th className="p-[10px]">পণ্যের নাম</th>
+                      <th className="p-[10px] text-center">পরিমাণ</th>
+                      <th className="p-[10px] text-right">দর (৳)</th>
+                      <th className="p-[10px] text-right">মোট মূল্য (৳)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {(selectedDeletedInvoice.details || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="p-4 text-center text-slate-400">
+                          কোনো আইটেম বিবরণ পাওয়া যায়নি।
+                        </td>
+                      </tr>
+                    ) : (
+                      selectedDeletedInvoice.details.map((d, i) => (
+                        <tr key={d.id || i}>
+                          <td className="p-[10px] text-center text-slate-400 font-bold">{i + 1}</td>
+                          <td className="p-[10px]">
+                            <div className="font-bold text-slate-900 dark:text-white">
+                              {d.product_name}
+                            </div>
+                            {d.category && (
+                              <div className="text-[10px] text-slate-400">{d.category}</div>
+                            )}
+                          </td>
+                          <td className="p-[10px] text-center font-bold whitespace-nowrap">
+                            {d.quantity} {d.unit || ""}
+                          </td>
+                          <td className="p-[10px] text-right font-mono">
+                            {formatBdCurrency(Number(d.selling_price || 0))}
+                          </td>
+                          <td className="p-[10px] text-right font-bold text-emerald-700 dark:text-emerald-400 font-mono">
+                            {formatBdCurrency(Number(d.line_total || 0))}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Financial Breakdown */}
+              <div className="bg-slate-50 dark:bg-[#1e293b] p-3.5 rounded-xl border border-[#cbd5e1] dark:border-[#334155] space-y-1.5">
+                <div className="flex justify-between">
+                  <span className="text-slate-600 dark:text-slate-300">মোট (Subtotal):</span>
+                  <strong>{formatBdCurrency(selectedDeletedInvoice.sub_total)}</strong>
+                </div>
+                {selectedDeletedInvoice.delivery_charge > 0 && (
+                  <div className="flex justify-between text-slate-500">
+                    <span>ডেলিভারি চার্জ:</span>
+                    <span>+{formatBdCurrency(selectedDeletedInvoice.delivery_charge)}</span>
+                  </div>
+                )}
+                {selectedDeletedInvoice.discount_amount > 0 && (
+                  <div className="flex justify-between text-emerald-700 font-bold">
+                    <span>ডিসকাউন্ট:</span>
+                    <span>-{formatBdCurrency(selectedDeletedInvoice.discount_amount)}</span>
+                  </div>
+                )}
+                {selectedDeletedInvoice.return_adjustment_amount > 0 && (
+                  <div className="flex justify-between text-amber-700 font-bold">
+                    <span>ফেরত / সমন্বয়:</span>
+                    <span>-{formatBdCurrency(selectedDeletedInvoice.return_adjustment_amount)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between font-black pt-1.5 border-t border-slate-200 dark:border-slate-700 text-sm">
+                  <span>নেট পরিশোধযোগ্য:</span>
+                  <span className="text-[#166534] dark:text-emerald-400">
+                    {formatBdCurrency(selectedDeletedInvoice.net_payable)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-bold">
+                  <span>পরিশোধিত ছিল (ফেরত সমন্বয়কৃত):</span>
+                  <span>{formatBdCurrency(selectedDeletedInvoice.paid_amount)}</span>
+                </div>
+                <div className="flex justify-between text-rose-600 font-black">
+                  <span>বকেয়া ছিল (কাস্টমার থেকে কর্তনকৃত):</span>
+                  <span>{formatBdCurrency(selectedDeletedInvoice.due_amount)}</span>
+                </div>
+              </div>
+
+              {selectedDeletedInvoice.order_note && (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155]">
+                  <span className="text-[10px] font-bold text-slate-400 block mb-0.5">মন্তব্য / নোট:</span>
+                  <p className="text-slate-700 dark:text-slate-300 m-0">{selectedDeletedInvoice.order_note}</p>
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 bg-slate-50 dark:bg-[#1e293b] px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSelectedDeletedInvoice(null)}
+                className="h-[38px] px-5 rounded-xl bg-[#dc2626] hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+              >
+                বন্ধ করুন
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 5. VIEW INVOICE DETAILS MODAL */}
       {isDetailModalOpen && selectedInvoice && (
@@ -988,7 +1444,7 @@ export default function InvoicesPage() {
           onClose={() => setInvoiceToDelete(null)}
           onConfirm={confirmDeleteInvoice}
           title="চালান মুছে ফেলা"
-          warningMessage={`আপনি কি নিশ্চিতভাবে ${invoiceToDelete.order_no} মেমোটি মুছে ফেলতে চান? চালান মুছে ফেললে পণ্যের স্টক স্বয়ংক্রিয়ভাবে ফেরত যুক্ত হবে।`}
+          warningMessage={`আপনি কি নিশ্চিতভাবে ${invoiceToDelete.order_no} (${invoiceToDelete.customer_name}, মোট: ${formatBdCurrency(invoiceToDelete.net_payable)}) মেমোটি মুছে ফেলতে চান? মুছে ফেললে সংশ্লিষ্ট সকল পণ্য স্টক, মুরগি/ডিম/মাছের হিসাব, কাস্টমারের বকেয়া/লেজার এবং ক্যাশ/ব্যাংক ব্যালেন্স স্বয়ংক্রিয়ভাবে ফেরত ও সমন্বয় হয়ে যাবে।`}
           isLoading={isDeletingInvoice}
         />
       )}
