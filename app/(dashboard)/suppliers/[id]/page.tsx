@@ -20,6 +20,8 @@ import {
   Hash,
   Printer,
   FileSpreadsheet,
+  Trash2,
+  AlertTriangle,
 } from "lucide-react";
 
 interface LedgerItem {
@@ -27,6 +29,7 @@ interface LedgerItem {
   date: string;
   transaction_type: string;
   reference_type: string;
+  reference_id?: number | null;
   reference_no: string | null;
   debit: number;
   credit: number;
@@ -35,6 +38,7 @@ interface LedgerItem {
   created_at: string;
 }
 import { formatBdCurrency } from "@/lib/utils";
+import { isProtectedSuperAdmin } from "@/lib/roles";
 import { CustomDatePicker, CustomSelect , PageSkeleton } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 
@@ -125,6 +129,66 @@ export default function SupplierProfilePage({
   const [transactionId, setTransactionId] = useState("");
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split("T")[0]);
   const [submittingPayment, setSubmittingPayment] = useState(false);
+
+  // Super Admin-only Payment Delete State
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [paymentToDelete, setPaymentToDelete] = useState<{
+    id: number;
+    date: string;
+    reference: string;
+    method: string;
+    amount: number;
+  } | null>(null);
+  const [deletingPayment, setDeletingPayment] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+    fetch("/api/users/profile", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: "no-store",
+    })
+      .then((res) => res.json())
+      .then((json) => {
+        if (!active) return;
+        if (json?.status === "success" && json.data) {
+          setIsSuperAdmin(isProtectedSuperAdmin(json.data));
+        } else {
+          setIsSuperAdmin(false);
+        }
+      })
+      .catch(() => {
+        if (active) setIsSuperAdmin(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleConfirmDeletePayment = async () => {
+    if (!paymentToDelete || !isSuperAdmin) return;
+    try {
+      setDeletingPayment(true);
+      const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+      const res = await fetch(`/api/suppliers/due-collection/${paymentToDelete.id}`, {
+        method: "DELETE",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      const data = await res.json();
+      if (res.ok && data.status === "success") {
+        toast.success(data.message || "পেমেন্ট এন্ট্রি সফলভাবে ডিলিট করা হয়েছে।");
+        setPaymentToDelete(null);
+        fetchSupplierProfile();
+      } else {
+        toast.error(data.message || "পেমেন্ট ডিলিট করতে ব্যর্থ হয়েছে।");
+      }
+    } catch (err) {
+      console.error(err);
+      toast.error("পেমেন্ট ডিলিট করতে সমস্যা হয়েছে।");
+    } finally {
+      setDeletingPayment(false);
+    }
+  };
 
   const fetchSupplierProfile = async () => {
     try {
@@ -542,12 +606,15 @@ export default function SupplierProfilePage({
                   <th className="text-center p-[10px]">মাধ্যম</th>
                   <th className="text-center p-[10px]">ট্রানজেকশন আইডি</th>
                   <th className="text-center p-[10px]">স্ট্যাটাস</th>
+                  {isSuperAdmin && (
+                    <th className="text-center p-[10px]">অ্যাকশন</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200">
                 {supplier.supplier_due_collections.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="text-center text-slate-400 font-medium p-[10px]">
+                    <td colSpan={isSuperAdmin ? 10 : 9} className="text-center text-slate-400 font-medium p-[10px]">
                       No due payment records found for this supplier.
                     </td>
                   </tr>
@@ -593,6 +660,28 @@ export default function SupplierProfilePage({
                           {p.payment_status || "Paid"}
                         </span>
                       </td>
+                      {isSuperAdmin && (
+                        <td className="text-center p-[10px]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPaymentToDelete({
+                                id: p.id,
+                                date: p.due_collection_date
+                                  ? new Date(p.due_collection_date).toLocaleDateString("en-GB")
+                                  : new Date(p.created_at).toLocaleDateString("en-GB"),
+                                reference: p.transaction_id || `SUP-PAY-${p.id}`,
+                                method: p.payment_method || "Cash",
+                                amount: p.paid_amount,
+                              })
+                            }
+                            className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white dark:bg-rose-950/50 dark:text-rose-400 dark:hover:bg-rose-600 dark:hover:text-white border border-rose-200 dark:border-rose-900 transition-all cursor-pointer"
+                            title="ডিলিট করুন (Super Admin)"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))
                 )}
@@ -664,12 +753,15 @@ export default function SupplierProfilePage({
                   <th className="text-right p-[10px]">ডেবিট (৳)</th>
                   <th className="text-right p-[10px]">ক্রেডিট (৳)</th>
                   <th className="text-right p-[10px]">অবশিষ্ট পাওনা (৳)</th>
+                  {isSuperAdmin && (
+                    <th className="text-center p-[10px]">অ্যাকশন</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200">
                 {(!supplier.party_ledger_entries || supplier.party_ledger_entries.length === 0) ? (
                   <tr>
-                    <td colSpan={8} className="text-center text-slate-400 font-medium p-[10px]">
+                    <td colSpan={isSuperAdmin ? 9 : 8} className="text-center text-slate-400 font-medium p-[10px]">
                       এই সরবরাহকারীর কোনো লেজার রেকর্ড পাওয়া যায়নি।
                     </td>
                   </tr>
@@ -811,6 +903,38 @@ export default function SupplierProfilePage({
                         <td className="text-right font-black text-slate-900 dark:text-white p-[10px] whitespace-nowrap">
                           {formatBdCurrency(ple.balance)}
                         </td>
+                        {isSuperAdmin && (
+                          <td className="text-center p-[10px] whitespace-nowrap">
+                            {ple.reference_type === "PURCHASE_PAYMENT" && ple.reference_id ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const matchedCol = supplier.supplier_due_collections.find(
+                                    (c) => c.id === ple.reference_id
+                                  );
+                                  setPaymentToDelete({
+                                    id: ple.reference_id!,
+                                    date: ple.date
+                                      ? new Date(ple.date).toLocaleDateString("en-GB")
+                                      : "-",
+                                    reference:
+                                      ple.reference_no ||
+                                      matchedCol?.transaction_id ||
+                                      `SUP-PAY-${ple.reference_id}`,
+                                    method: matchedCol?.payment_method || "Payment",
+                                    amount: matchedCol ? matchedCol.paid_amount : ple.debit,
+                                  });
+                                }}
+                                className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white dark:bg-rose-950/50 dark:text-rose-400 dark:hover:bg-rose-600 dark:hover:text-white border border-rose-200 dark:border-rose-900 transition-all cursor-pointer"
+                                title="ডিলিট করুন (Super Admin)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            ) : (
+                              <span className="text-slate-300 dark:text-slate-700">—</span>
+                            )}
+                          </td>
+                        )}
                       </tr>
                     );
                   })
@@ -963,7 +1087,7 @@ export default function SupplierProfilePage({
 
       {/* 6. PAY DUE MODAL */}
       {isPayModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-in fade-in duration-200">
+        <div className="fixed inset-0 !m-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-in fade-in duration-200">
           <div className="bg-white dark:bg-[#0f172a] w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col max-h-[90vh] overflow-hidden">
             {/* Header */}
             <div className="bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white px-5 py-3.5 flex items-center justify-between shadow-sm shrink-0">
@@ -1129,6 +1253,97 @@ export default function SupplierProfilePage({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* 7. SUPER ADMIN ONLY: DELETE PAYMENT CONFIRMATION MODAL */}
+      {isSuperAdmin && paymentToDelete && (
+        <div className="fixed inset-0 !m-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-[#0f172a] w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col max-h-[90vh] overflow-hidden">
+            {/* Header */}
+            <div className="bg-gradient-to-r from-[#14532d] via-[#166534] to-[#15803d] text-white px-5 py-3.5 flex items-center justify-between shadow-sm shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center">
+                  <AlertTriangle className="w-4 h-4 text-amber-300" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold tracking-tight text-white m-0">
+                    পেমেন্ট এন্ট্রি ডিলিট নিশ্চিত করুন
+                  </h3>
+                  <p className="text-[11px] text-white/80 m-0">
+                    শুধুমাত্র Super Admin অনুমোদিত কার্যক্রম
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingPayment}
+                onClick={() => setPaymentToDelete(null)}
+                className="w-7 h-7 rounded-full bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center transition-all cursor-pointer shadow-xs disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-5 space-y-3.5 text-xs">
+              <p className="text-slate-600 dark:text-slate-300 leading-relaxed m-0">
+                আপনি কি নিশ্চিতভাবে এই সাপ্লায়ার পেমেন্ট এন্ট্রিটি ডিলিট করতে চান? ডিলিট করলে{" "}
+                <strong className="text-slate-800 dark:text-white">
+                  খতিয়ান লেজার, বকেয়া পরিশোধ খতিয়ান এবং ব্যাংক/ক্যাশ ব্যালেন্স
+                </strong>{" "}
+                স্বয়ংক্রিয়ভাবে সমন্বয় হয়ে যাবে।
+              </p>
+
+              <div className="p-3.5 rounded-xl bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-900/50 space-y-1.5">
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">তারিখ:</span>
+                  <span className="font-bold text-slate-800 dark:text-white">{paymentToDelete.date}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">রেফারেন্স / ট্রানজেকশন:</span>
+                  <span className="font-mono font-bold text-slate-800 dark:text-white">
+                    {paymentToDelete.reference}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">মাধ্যম:</span>
+                  <span className="font-bold text-slate-800 dark:text-white">{paymentToDelete.method}</span>
+                </div>
+                <div className="flex justify-between pt-1.5 border-t border-rose-200 dark:border-rose-900/50">
+                  <span className="text-rose-700 dark:text-rose-400 font-bold">পরিশোধিত টাকা:</span>
+                  <span className="font-black text-rose-700 dark:text-rose-400">
+                    {formatBdCurrency(paymentToDelete.amount)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Sticky Footer */}
+            <div className="shrink-0 bg-slate-50 dark:bg-[#1e293b] px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={deletingPayment}
+                onClick={() => setPaymentToDelete(null)}
+                className="h-[38px] px-4 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 font-bold text-xs transition-all cursor-pointer disabled:opacity-50"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={deletingPayment}
+                onClick={handleConfirmDeletePayment}
+                className="h-[38px] px-5 rounded-xl bg-[#dc2626] hover:bg-rose-700 active:scale-[0.98] text-white font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs disabled:opacity-50"
+              >
+                {deletingPayment ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Trash2 className="w-4 h-4" />
+                )}
+                <span>হ্যাঁ, ডিলিট করুন</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

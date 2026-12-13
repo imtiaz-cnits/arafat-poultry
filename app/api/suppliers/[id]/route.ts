@@ -190,6 +190,7 @@ export async function GET(
           date: ple.date,
           transaction_type: ple.transaction_type,
           reference_type: ple.reference_type,
+          reference_id: ple.reference_id ? Number(ple.reference_id) : null,
           reference_no: ple.reference_no,
           debit: parseFloat(String(ple.debit || "0")),
           credit: parseFloat(String(ple.credit || "0")),
