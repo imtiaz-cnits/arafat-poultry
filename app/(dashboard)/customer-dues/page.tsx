@@ -1,19 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
+import { safeFetchJson } from "@/lib/client-fetch";
 import Link from "next/link";
 import {
   Wallet,
   Search,
-  Users,
-  Phone,
-  MapPin,
   CheckCircle,
   X,
   Loader2,
-  DollarSign,
-  ArrowRight,
-  Receipt,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomSelect, Pagination, TableSkeleton , PageSkeleton } from "@/components/ui";
@@ -47,6 +42,7 @@ export default function CustomerDuesPage() {
     note: "",
   });
   const [saving, setSaving] = useState(false);
+  const submitInFlightRef = useRef(false);
 
   const loadCustomers = async () => {
     try {
@@ -65,7 +61,13 @@ export default function CustomerDuesPage() {
   };
 
   useEffect(() => {
-    loadCustomers();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadCustomers();
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleOpenCollect = (c: Customer) => {
@@ -82,11 +84,12 @@ export default function CustomerDuesPage() {
 
   const handleSubmitCollection = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedCustomer || !collectionData.paid_amount) return;
+    if (!selectedCustomer || !collectionData.paid_amount || submitInFlightRef.current) return;
 
+    submitInFlightRef.current = true;
     try {
       setSaving(true);
-      const res = await fetch("/api/customers/due-collection", {
+      const res = await safeFetchJson("/api/customers/due-collection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -99,18 +102,16 @@ export default function CustomerDuesPage() {
         }),
       });
 
-      const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         setIsCollectModalOpen(false);
         setSelectedCustomer(null);
         setCurrentPage(1);
         loadCustomers();
       } else {
-        toast.error(data.message || "বকেয়া আদায় ব্যর্থ হয়েছে");
+        toast.error(res.errorMessage || res.data?.message || "বকেয়া আদায় ব্যর্থ হয়েছে");
       }
-    } catch (err) {
-      toast.error("সার্ভার যোগাযোগ ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setSaving(false);
     }
   };

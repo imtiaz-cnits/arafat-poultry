@@ -8,21 +8,16 @@ import {
   LayoutDashboard,
   ShoppingCart,
   Package,
-  Layers,
-  Tag,
   Boxes,
   Truck,
   Users,
   Receipt,
-  RotateCcw,
   Wallet,
   FileSpreadsheet,
   Settings,
-  Barcode,
   ChevronRight,
   ChevronLeft,
   X,
-  AlertTriangle,
   User,
   Egg,
   Fish,
@@ -30,20 +25,21 @@ import {
   Activity,
   History,
   ArrowRightLeft,
+  type LucideIcon,
 } from "lucide-react";
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 
 interface NavSubItem {
   label: string;
   href: string;
-  icon: any;
+  icon: LucideIcon;
 }
 
 interface NavItem {
   id: string;
   label: string;
   href?: string;
-  icon: any;
+  icon: LucideIcon;
   children?: NavSubItem[];
 }
 
@@ -204,17 +200,18 @@ export function Sidebar({
     return null;
   }, [pathname]);
 
-  // Expanded Drilling navigation state
-  const [drilledParent, setDrilledParent] = useState<string | null>(null);
-
-  // Sync drilled parent on route change
-  useEffect(() => {
-    if (activeParentId) {
-      setDrilledParent(activeParentId);
-    } else {
-      setDrilledParent(null);
-    }
-  }, [pathname, activeParentId]);
+  // Expanded Drilling navigation state keyed by pathname so route changes sync during render
+  const [drilledState, setDrilledState] = useState<{ path: string; id: string | null }>({
+    path: pathname,
+    id: activeParentId,
+  });
+  const drilledParent = drilledState.path === pathname ? drilledState.id : activeParentId;
+  const setDrilledParent = useCallback(
+    (id: string | null) => {
+      setDrilledState({ path: pathname, id });
+    },
+    [pathname]
+  );
 
   // Collapsed Mode Flyout state
   const [hoveredFlyoutId, setHoveredFlyoutId] = useState<string | null>(null);
@@ -223,7 +220,7 @@ export function Sidebar({
   const hoverTimerRef = useRef<NodeJS.Timeout | null>(null);
   const triggerRefs = useRef<{ [key: string]: HTMLElement | null }>({});
 
-  const hasAccess = (item: NavItem) => {
+  const hasAccess = useCallback((item: NavItem) => {
     if (userRole === "admin" || userRole === "super_admin") return true;
     if (!userPermissions) return true;
     const permKeyMap: Record<string, string> = {
@@ -247,12 +244,19 @@ export function Sidebar({
     const key = permKeyMap[item.id] || item.id;
     if (userPermissions[key] === false) return false;
     return true;
-  };
+  }, [userRole, userPermissions]);
 
   const hasSubAccess = (childHref: string) => {
-    const isDev = isDevUser(userEmail) || userEmail === "dev@runatraders.com" || userEmail === "dev@arafatpoultry.com";
-    if (childHref === "/users" || childHref === "/user-logs") {
+    const isDev = isDevUser(userEmail) || userEmail === "dev@arafatpoultry.com";
+    if (childHref === "/users") {
       return isDev || userRole === "super_admin";
+    }
+    if (childHref === "/user-logs") {
+      if (isDev || userRole === "super_admin") return true;
+      if (userRole === "admin") {
+        return !userPermissions || userPermissions.settings_logs !== false;
+      }
+      return false;
     }
     if (userRole === "admin" || userRole === "super_admin") return true;
     if (!userPermissions) return true;
@@ -356,8 +360,7 @@ export function Sidebar({
   // Main scrollable items (Dashboard through Reports filtered by access)
   const scrollableItems = useMemo(() => {
     return NAV_ITEMS.filter((item) => item.id !== "settings" && hasAccess(item));
-  }, [userRole, userPermissions]);
-  const settingsItem = NAV_ITEMS.find((item) => item.id === "settings")!;
+  }, [hasAccess]);
 
   return (
     <>
@@ -388,7 +391,7 @@ export function Sidebar({
           >
             <div className="w-8 h-8 rounded-lg bg-white/10 backdrop-blur-md flex items-center justify-center shrink-0 shadow-xs overflow-hidden">
               <Image
-                src="/fav.jpg"
+                src="/logo1.png"
                 alt="Arafat Poultry & Fisheries"
                 width={28}
                 height={28}

@@ -1,24 +1,20 @@
 "use client";
 
-import { useEffect, useState, use } from "react";
+import { useCallback, useEffect, useState, use } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
-  User,
   Phone,
   Mail,
   MapPin,
-  CreditCard,
   Receipt,
   RotateCcw,
   Wallet,
   Calendar,
-  Plus,
   Loader2,
   Check,
   X,
   FileSpreadsheet,
-  AlertCircle,
   Hash,
   Printer,
 } from "lucide-react";
@@ -36,7 +32,7 @@ interface LedgerItem {
   created_at: string;
 }
 import { formatBdCurrency } from "@/lib/utils";
-import { CustomDatePicker, CustomSelect , PageSkeleton } from "@/components/ui";
+import { CustomDatePicker, CustomSelect, Pagination } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 
 interface OrderItem {
@@ -111,7 +107,13 @@ export default function CustomerProfilePage({
   const [pageSize, setPageSize] = useState(20);
 
   useEffect(() => {
-    setCurrentPage(1);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) setCurrentPage(1);
+    });
+    return () => {
+      active = false;
+    };
   }, [activeTab]);
 
   // Collect Due Modal State
@@ -123,7 +125,7 @@ export default function CustomerProfilePage({
   const [collectionDate, setCollectionDate] = useState(new Date().toISOString().split("T")[0]);
   const [submittingPayment, setSubmittingPayment] = useState(false);
 
-  const fetchCustomerProfile = async () => {
+  const fetchCustomerProfile = useCallback(async () => {
     try {
       setLoading(true);
       const res = await fetch(`/api/customers/${id}`);
@@ -133,17 +135,23 @@ export default function CustomerProfilePage({
       } else {
         toast.error(data.message || "Customer not found");
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
       toast.error("Failed to load customer profile");
     } finally {
       setLoading(false);
     }
-  };
+  }, [id, toast]);
 
   useEffect(() => {
-    fetchCustomerProfile();
-  }, [id]);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void fetchCustomerProfile();
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchCustomerProfile]);
 
   const handleOpenCollectModal = () => {
     setPayAmount("");
@@ -189,7 +197,7 @@ export default function CustomerProfilePage({
       } else {
         toast.error(data.message || "Failed to collect due");
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
       toast.error("Failed to process collection");
     } finally {
@@ -225,12 +233,6 @@ export default function CustomerProfilePage({
   const numPay = parseFloat(payAmount || "0");
   const numDisc = parseFloat(discountAmount || "0");
   const modalRemainingDue = Math.max(0, currentDue - (numPay + numDisc));
-
-  if (loading && !customer) {
-
-    return <PageSkeleton />;
-
-  }
 
   return (
     <div className="space-y-4">
@@ -424,6 +426,19 @@ export default function CustomerProfilePage({
 
         <button
           type="button"
+          onClick={() => setActiveTab("returns")}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+            activeTab === "returns"
+              ? "bg-[#166534] text-white shadow-xs"
+              : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+          }`}
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span>বিক্রয় ফেরত ({customer.product_returns.length})</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab("ledger")}
           className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
             activeTab === "ledger"
@@ -569,7 +584,7 @@ export default function CustomerProfilePage({
                       key={p.id}
                       className="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
                     >
-                      <td className="text-center font-bold text-slate-400 p-[10px]">{idx + 1}</td>
+                      <td className="text-center font-bold text-slate-400 p-[10px]">{(currentPage - 1) * pageSize + idx + 1}</td>
                       <td className="font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap p-[10px]">
                         <div className="flex items-center gap-1">
                           <Calendar className="w-3.5 h-3.5 text-rose-600" />
@@ -633,12 +648,12 @@ export default function CustomerProfilePage({
                     </td>
                   </tr>
                 ) : (
-                  customer.product_returns.map((r, idx) => (
+                  customer.product_returns.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((r, idx) => (
                     <tr
                       key={r.id}
                       className="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
                     >
-                      <td className="text-center font-bold text-slate-400 p-[10px]">{idx + 1}</td>
+                      <td className="text-center font-bold text-slate-400 p-[10px]">{(currentPage - 1) * pageSize + idx + 1}</td>
                       <td className="text-slate-600 dark:text-slate-300 whitespace-nowrap p-[10px]">
                         {r.date}
                       </td>
@@ -687,7 +702,7 @@ export default function CustomerProfilePage({
                       key={ple.id || idx}
                       className="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
                     >
-                      <td className="text-center font-bold text-slate-400 p-[10px]">{idx + 1}</td>
+                      <td className="text-center font-bold text-slate-400 p-[10px]">{(currentPage - 1) * pageSize + idx + 1}</td>
                       <td className="text-slate-600 dark:text-slate-300 whitespace-nowrap p-[10px]">
                         {ple.date ? new Date(ple.date).toLocaleDateString("en-GB") : "-"}
                       </td>
@@ -724,6 +739,25 @@ export default function CustomerProfilePage({
             </table>
           </div>
         )}
+
+        <Pagination
+          currentPage={currentPage}
+          totalItems={
+            activeTab === "orders"
+              ? customer.orders.length
+              : activeTab === "payments"
+              ? customer.customer_payment_details.length
+              : activeTab === "returns"
+              ? customer.product_returns.length
+              : customer.party_ledger_entries?.length || 0
+          }
+          pageSize={pageSize}
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(newSize) => {
+            setPageSize(newSize);
+            setCurrentPage(1);
+          }}
+        />
       </div>
 
             </div>

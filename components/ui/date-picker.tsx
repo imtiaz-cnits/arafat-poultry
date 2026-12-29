@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
+import { useIsMounted } from "@/lib/hooks/use-is-mounted";
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -37,7 +38,7 @@ export function CustomDatePicker({
   hideChevron = false,
   placement = "auto",
 }: DatePickerProps) {
-  const [mounted, setMounted] = useState(false);
+  const mounted = useIsMounted();
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -54,10 +55,6 @@ export function CustomDatePicker({
     placement: "bottom",
   });
 
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
   // Parse currently selected date safely
   const parsedSelected = value ? new Date(value + "T00:00:00") : new Date();
   const isValidDate = !isNaN(parsedSelected.getTime());
@@ -69,12 +66,14 @@ export function CustomDatePicker({
   const [viewMonth, setViewMonth] = useState<number>(
     isValidDate ? parsedSelected.getMonth() : new Date().getMonth()
   );
+  const [prevValue, setPrevValue] = useState<string>(value);
 
   // Mode: "days" | "months" | "years"
   const [viewMode, setViewMode] = useState<"days" | "months" | "years">("days");
 
-  // Keep view aligned with value when value changes externally
-  useEffect(() => {
+  // Keep view aligned when value changes externally (official React render-time sync)
+  if (value !== prevValue) {
+    setPrevValue(value);
     if (value) {
       const d = new Date(value + "T00:00:00");
       if (!isNaN(d.getTime())) {
@@ -82,10 +81,10 @@ export function CustomDatePicker({
         setViewMonth(d.getMonth());
       }
     }
-  }, [value]);
+  }
 
   // Calculate precise floating viewport position
-  const updatePosition = () => {
+  const updatePosition = useCallback(() => {
     if (!containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return;
@@ -119,7 +118,7 @@ export function CustomDatePicker({
       left: safeLeft,
       placement: targetPlacement,
     });
-  };
+  }, [placement]);
 
   // Recalculate on window resize / scroll (capture phase catches modal scroll)
   useEffect(() => {
@@ -148,7 +147,7 @@ export function CustomDatePicker({
       window.removeEventListener("scroll", handleScrollOrResize, true);
       window.removeEventListener("resize", handleScrollOrResize);
     };
-  }, [isOpen, placement]);
+  }, [isOpen, updatePosition]);
 
   // Close on outside click (checks both container button and portal popup)
   useEffect(() => {

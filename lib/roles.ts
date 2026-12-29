@@ -1,7 +1,7 @@
 export type SystemRole = "admin" | "manager" | "staff";
 
 export const SUPER_ADMIN_EMAIL = "dev@arafatpoultry.com";
-export const DEV_EMAILS = ["dev@runatraders.com"];
+export const DEV_EMAILS = [SUPER_ADMIN_EMAIL];
 
 export function isDevUser(email?: string | null): boolean {
   if (!email) return false;
@@ -146,6 +146,7 @@ export const ROLE_PRESETS: Record<SystemRole, Record<string, boolean>> = {
     stock_fish: true,
     stock_feed: true,
     stock_chicken: true,
+    feed_egg_exchange: true,
     medications: true,
     expenses: true,
     reports: true,
@@ -171,6 +172,7 @@ export const ROLE_PRESETS: Record<SystemRole, Record<string, boolean>> = {
     stock_fish: true,
     stock_feed: true,
     stock_chicken: true,
+    feed_egg_exchange: true,
     medications: true,
     expenses: true,
     reports: true,
@@ -196,6 +198,7 @@ export const ROLE_PRESETS: Record<SystemRole, Record<string, boolean>> = {
     stock_fish: true,
     stock_feed: true,
     stock_chicken: true,
+    feed_egg_exchange: false,
     medications: true,
     expenses: true,
     reports: false,

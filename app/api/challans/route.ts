@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { getErrorMessage } from "@/lib/error-utils";
+import { requireAuth } from "@/lib/auth";
 import {
   getBangladeshDate,
   generateChallanNumber,
   lockProductsAscending,
 } from "@/lib/challan-service";
+import { parseFinitePositive, parsePositiveIntId } from "@/lib/financial-service";
+import { recordStockMovement } from "@/lib/stock-service";
 import { recordActivity } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
@@ -13,17 +17,31 @@ export const dynamic = "force-dynamic";
 // GET: List and filter saved Challans
 export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "memo" });
+    if (authResult.errorResponse) {
+      return authResult.errorResponse;
+    }
+
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search")?.trim().toLowerCase();
     const date = searchParams.get("date");
-    const page = parseInt(searchParams.get("page") || "1", 10);
-    const limit = parseInt(searchParams.get("limit") || "15", 10);
+    const pageRaw = Number(searchParams.get("page") || "1");
+    const limitRaw = Number(searchParams.get("limit") || "15");
+    const page = Number.isInteger(pageRaw) && pageRaw >= 1 ? pageRaw : 1;
+    const limit = Number.isInteger(limitRaw) && limitRaw >= 1 ? Math.min(limitRaw, 200) : 15;
     const skip = (page - 1) * limit;
 
-    const where: any = {};
+    const where: Prisma.challansWhereInput = {};
 
     if (date) {
-      where.challan_date = new Date(date);
+      const parsedDate = new Date(date);
+      if (isNaN(parsedDate.getTime())) {
+        return NextResponse.json(
+          { status: "fail", message: "Invalid date filter" },
+          { status: 400 }
+        );
+      }
+      where.challan_date = parsedDate;
     }
 
     if (search) {
@@ -130,10 +148,10 @@ export async function GET(req: NextRequest) {
       },
       data: formatted,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Challans GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load challans" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load challans") },
       { status: 500 }
     );
   }
@@ -142,9 +160,11 @@ export async function GET(req: NextRequest) {
 // POST: Atomically Generate Delivery Challan for Tiles lines & Deduct Stock
 export async function POST(req: NextRequest) {
   try {
-    const user = await getAuthUser(req);
-    const fallbackUser = await prisma.users.findFirst({ select: { id: true } });
-    const userId = user?.id || (fallbackUser ? Number(fallbackUser.id) : 7);
+    const authResult = await requireAuth(req, { requiredPermission: "memo" });
+    if (authResult.errorResponse) {
+      return authResult.errorResponse;
+    }
+    const userId = Number(authResult.user.id);
 
     const body = await req.json();
     const {
@@ -164,19 +184,39 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const orderIdBigInt = BigInt(order_id);
-    const bstDate = challan_date ? new Date(challan_date) : getBangladeshDate();
+    const orderIdBigInt = parsePositiveIntId(order_id);
+    if (!orderIdBigInt) {
+      return NextResponse.json(
+        { status: "fail", message: "Valid Order ID is required to generate a Challan!" },
+        { status: 400 }
+      );
+    }
 
-    // Atomic transaction: Row locking, validation, Challan creation & physical stock deduction
+    const bstDate = challan_date ? new Date(challan_date) : getBangladeshDate();
+    if (isNaN(bstDate.getTime())) {
+      return NextResponse.json(
+        { status: "fail", message: "Invalid challan_date!" },
+        { status: 400 }
+      );
+    }
+
+    // Atomic transaction: Row locking, validation, Challan creation & stock deduction for pending lines
     const result = await prisma.$transaction(async (tx) => {
       // 1. Lock the order row to prevent concurrent duplicate Challan generations
-      const [order]: any = await tx.$queryRawUnsafe(
-        "SELECT id, order_no, customer_id, challan_status FROM orders WHERE id = ? FOR UPDATE",
-        orderIdBigInt
-      );
+      const lockedOrders = await tx.$queryRaw<
+        Array<{ id: bigint; order_no: string | null; customer_id: bigint | null; challan_status: string | null }>
+      >`SELECT id, order_no, customer_id, challan_status FROM orders WHERE id = ${orderIdBigInt} FOR UPDATE`;
+      const order = lockedOrders[0];
+
+      const makeHttpError = (message: string, statusCode: number) =>
+        Object.assign(new Error(message), { statusCode });
 
       if (!order) {
-        throw new Error(`Order #${order_id} does not exist!`);
+        throw makeHttpError(`Order #${order_id} does not exist!`, 404);
+      }
+
+      if (!order.customer_id) {
+        throw makeHttpError("Walk-in order without a customer cannot generate a Delivery Challan", 400);
       }
 
       // Check if Challan already exists or order already delivered
@@ -187,18 +227,13 @@ export async function POST(req: NextRequest) {
 
       if (existingChallan || order.challan_status === "DELIVERED") {
         const chlNo = existingChallan?.challan_no || "Already Issued";
-        const err: any = new Error(
-          `Delivery Challan (${chlNo}) has already been generated for this invoice!`
-        );
-        err.statusCode = 409;
-        throw err;
+        throw makeHttpError(`Delivery Challan (${chlNo}) has already been generated for this invoice!`, 409);
       }
 
-      // 2. Fetch order lines with stock_lifecycle_state = 'PENDING_CHALLAN'
-      const pendingLines = await tx.order_details.findMany({
+      // 2. Fetch order lines (prefer PENDING_CHALLAN lines if present, otherwise dispatchable invoiced lines)
+      const allLines = await tx.order_details.findMany({
         where: {
           order_id: orderIdBigInt,
-          stock_lifecycle_state: "PENDING_CHALLAN",
         },
         include: {
           products: {
@@ -209,42 +244,65 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      if (pendingLines.length === 0) {
-        const err: any = new Error(
-          "This invoice has no pending Tiles items awaiting delivery Challan!"
-        );
-        err.statusCode = 400;
-        throw err;
+      const pendingLines = allLines.filter(
+        (line) =>
+          line.stock_lifecycle_state === "PENDING_CHALLAN" &&
+          parseFloat(String(line.quantity || "0")) > 0
+      );
+      const targetLines =
+        pendingLines.length > 0
+          ? pendingLines
+          : allLines.filter((line) => parseFloat(String(line.quantity || "0")) > 0);
+
+      if (targetLines.length === 0) {
+        throw makeHttpError("This invoice has no dispatchable items to generate a delivery Challan!", 400);
       }
 
       // 3. Lock all affected product rows in ascending ID order
-      const productIds = pendingLines.map((line: any) => Number(line.product_id));
+      const productIds = targetLines.map((line) => Number(line.product_id));
       await lockProductsAscending(productIds, tx);
 
-      // 4. Pre-validate physical warehouse stock for each line
-      const customItems = Array.isArray(body.items) ? body.items : null;
-      for (const line of pendingLines) {
-        const [currentProd]: any = await tx.$queryRawUnsafe(
-          "SELECT id, product_name, quantity FROM products WHERE id = ?",
-          BigInt(line.product_id)
-        );
+      // 4. Validate requested item quantities & physical stock for PENDING_CHALLAN lines
+      interface ChallanCustomItem {
+        order_detail_id?: number | string;
+        quantity?: number | string;
+      }
+      const customItems: ChallanCustomItem[] | null = Array.isArray(body.items) ? body.items : null;
+      const dispatchQuantities = new Map<bigint, number>();
 
-        const physicalStock = parseFloat(currentProd?.quantity || "0");
+      for (const line of targetLines) {
+        const lineQty = parseFloat(String(line.quantity || "0"));
         const lineCustom = customItems?.find(
-          (ci: any) => Number(ci.order_detail_id) === Number(line.id)
+          (ci) => Number(ci.order_detail_id) === Number(line.id)
         );
-        const requiredQty =
-          lineCustom && !isNaN(Number(lineCustom.quantity)) && Number(lineCustom.quantity) > 0
-            ? Number(lineCustom.quantity)
-            : parseFloat(String(line.quantity || "0"));
 
-        if (physicalStock < requiredQty) {
-          const prodName = currentProd?.product_name || `Product #${line.product_id}`;
-          const err: any = new Error(
-            `Insufficient physical warehouse stock to dispatch "${prodName}". Current In-Stock: ${physicalStock}, Required for Delivery: ${requiredQty}`
-          );
-          err.statusCode = 400;
-          throw err;
+        let requiredQty = lineQty;
+        if (lineCustom && lineCustom.quantity !== undefined) {
+          const parsedQty = parseFinitePositive(lineCustom.quantity);
+          if (parsedQty === null || parsedQty > lineQty) {
+            const prodName = line.products?.product_name || `Product #${line.product_id}`;
+            throw makeHttpError(
+              `Invalid challan quantity for "${prodName}". Must be > 0 and at most invoiced quantity (${lineQty}).`,
+              400
+            );
+          }
+          requiredQty = Math.round((parsedQty + Number.EPSILON) * 1000) / 1000;
+        }
+        dispatchQuantities.set(line.id, requiredQty);
+
+        if (line.stock_lifecycle_state === "PENDING_CHALLAN") {
+          const lockedProd = await tx.$queryRaw<
+            Array<{ id: bigint; product_name: string | null; quantity: string | null }>
+          >`SELECT id, product_name, quantity FROM products WHERE id = ${BigInt(line.product_id)}`;
+          const currentProd = lockedProd[0];
+          const physicalStock = parseFloat(currentProd?.quantity || "0") || 0;
+          if (physicalStock < requiredQty) {
+            const prodName = currentProd?.product_name || `Product #${line.product_id}`;
+            throw makeHttpError(
+              `Insufficient physical warehouse stock to dispatch "${prodName}". Current In-Stock: ${physicalStock}, Required for Delivery: ${requiredQty}`,
+              400
+            );
+          }
         }
       }
 
@@ -267,16 +325,10 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      // 6. Snapshot items into challan_items, decrement physical stock, and update lifecycle state
-      for (const line of pendingLines) {
+      // 6. Snapshot items into challan_items and deduct warehouse stock ONLY for PENDING_CHALLAN lines
+      for (const line of targetLines) {
         const prod = line.products;
-        const lineCustom = customItems?.find(
-          (ci: any) => Number(ci.order_detail_id) === Number(line.id)
-        );
-        const requiredQty =
-          lineCustom && !isNaN(Number(lineCustom.quantity)) && Number(lineCustom.quantity) > 0
-            ? Number(lineCustom.quantity)
-            : parseFloat(String(line.quantity || "0"));
+        const requiredQty = dispatchQuantities.get(line.id) || parseFloat(String(line.quantity || "0"));
 
         let primaryCode = "";
         if (prod.product_code) {
@@ -299,28 +351,32 @@ export async function POST(req: NextRequest) {
             product_name: prod.product_name,
             product_code: primaryCode || null,
             quantity: requiredQty,
-            unit: prod.units?.unit_name || "Box",
+            unit: prod.units?.unit_name || "Pcs",
           },
         });
 
-        // Deduct physical stock from products exactly once
-        const [currentProd]: any = await tx.$queryRawUnsafe(
-          "SELECT quantity FROM products WHERE id = ?",
-          BigInt(line.product_id)
-        );
-        const currentQty = parseFloat(currentProd?.quantity || "0");
-        const newStock = Math.max(0, currentQty - requiredQty);
+        if (line.stock_lifecycle_state === "PENDING_CHALLAN") {
+          await recordStockMovement(
+            {
+              productId: line.product_id,
+              movementType: "SALE_OUTWARD",
+              quantity: requiredQty,
+              unitPrice: parseFloat(String(line.selling_price || line.price || "0")) || 0,
+              referenceType: "ORDER",
+              referenceId: orderIdBigInt,
+              referenceNo: challanNumber,
+              date: bstDate,
+              note: `Challan Delivery #${challanNumber} for Order #${order.order_no || order.id}`,
+              userId,
+            },
+            tx
+          );
 
-        await tx.products.update({
-          where: { id: BigInt(line.product_id) },
-          data: { quantity: String(newStock) },
-        });
-
-        // Mark line as DEDUCTED_AT_CHALLAN
-        await tx.order_details.update({
-          where: { id: line.id },
-          data: { stock_lifecycle_state: "DEDUCTED_AT_CHALLAN" },
-        });
+          await tx.order_details.update({
+            where: { id: line.id },
+            data: { stock_lifecycle_state: "DEDUCTED_AT_CHALLAN" },
+          });
+        }
       }
 
       // 7. Update parent invoice challan_status to DELIVERED
@@ -349,11 +405,15 @@ export async function POST(req: NextRequest) {
       challan_id: Number(result.id),
       challan_no: result.challan_no,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Challan Generation Error:", error);
-    const statusCode = error?.statusCode || 500;
+    const maybeStatus =
+      error && typeof error === "object" && "statusCode" in error
+        ? (error as { statusCode?: unknown }).statusCode
+        : undefined;
+    const statusCode = typeof maybeStatus === "number" ? maybeStatus : 500;
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Challan generation failed" },
+      { status: "fail", message: getErrorMessage(error, "Challan generation failed") },
       { status: statusCode }
     );
   }

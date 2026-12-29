@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
 import { requireAuth } from "@/lib/auth";
 import { createPond, updatePond } from "@/lib/fish-service";
+import { parseFiniteNonNegative, parsePositiveIntId } from "@/lib/financial-service";
 import { recordActivity } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
@@ -43,10 +45,10 @@ export async function GET(req: NextRequest) {
         })),
       })),
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Fish Ponds GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load fish ponds" },
+      { status: "fail", message: error instanceof Error ? error.message : "Failed to load fish ponds" },
       { status: 500 }
     );
   }
@@ -62,19 +64,28 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { pond_code, pond_name, location, area_decimal, water_depth_feet, note } = body;
 
-    if (!pond_code || !pond_name) {
+    if (!pond_code || !String(pond_code).trim() || !pond_name || !String(pond_name).trim()) {
       return NextResponse.json(
         { status: "fail", message: "পুকুর কোড ও নাম প্রদান করা আবশ্যক (Pond code and name are required)" },
         { status: 400 }
       );
     }
 
+    const areaNum = parseFiniteNonNegative(area_decimal, 0);
+    const depthNum = parseFiniteNonNegative(water_depth_feet, 5);
+    if (areaNum === null || depthNum === null) {
+      return NextResponse.json(
+        { status: "fail", message: "পুকুরের আয়তন ও গভীরতা ০ বা তার বেশি সঠিক সংখ্যা হতে হবে" },
+        { status: 400 }
+      );
+    }
+
     const pond = await createPond({
-      pondCode: pond_code,
-      pondName: pond_name,
+      pondCode: String(pond_code),
+      pondName: String(pond_name),
       location,
-      areaDecimal: area_decimal ? Number(area_decimal) : 0,
-      waterDepthFeet: water_depth_feet ? Number(water_depth_feet) : 5,
+      areaDecimal: areaNum,
+      waterDepthFeet: depthNum,
       note,
       userId: authResult.user.id,
     });
@@ -86,7 +97,7 @@ export async function POST(req: NextRequest) {
         action: "CREATE",
         module: "Fish Farming",
         entityId: String(pond.id),
-        description: `Created fish pond "${pond.pond_name}" (${pond.pond_code}, Area: ${area_decimal || 0} decimal, Depth: ${water_depth_feet || 5} ft)`,
+        description: `Created fish pond "${pond.pond_name}" (${pond.pond_code}, Area: ${areaNum} decimal, Depth: ${depthNum} ft)`,
       });
     } catch {}
 
@@ -99,11 +110,18 @@ export async function POST(req: NextRequest) {
       },
       message: "পুকুর সফলভাবে তৈরি করা হয়েছে",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      return NextResponse.json(
+        { status: "fail", message: "এই পুকুর কোড ইতিমধ্যে বিদ্যমান রয়েছে" },
+        { status: 409 }
+      );
+    }
+    const err = error as Error & { statusCode?: number };
     console.error("Fish Ponds POST Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to create pond" },
-      { status: 500 }
+      { status: "fail", message: err?.message || "Failed to create pond" },
+      { status: err?.statusCode || 500 }
     );
   }
 }
@@ -118,20 +136,36 @@ export async function PUT(req: NextRequest) {
     const body = await req.json();
     const { id, pond_code, pond_name, location, area_decimal, water_depth_feet, status, note } = body;
 
-    if (!id || !pond_code || !pond_name) {
+    const pondId = parsePositiveIntId(id);
+    if (!pondId || !pond_code || !String(pond_code).trim() || !pond_name || !String(pond_name).trim()) {
       return NextResponse.json(
         { status: "fail", message: "পুকুর আইডি, কোড এবং নাম প্রদান করা আবশ্যক" },
         { status: 400 }
       );
     }
 
+    const areaNum =
+      area_decimal !== undefined && area_decimal !== null && area_decimal !== ""
+        ? parseFiniteNonNegative(area_decimal)
+        : undefined;
+    const depthNum =
+      water_depth_feet !== undefined && water_depth_feet !== null && water_depth_feet !== ""
+        ? parseFiniteNonNegative(water_depth_feet)
+        : undefined;
+    if (areaNum === null || depthNum === null) {
+      return NextResponse.json(
+        { status: "fail", message: "পুকুরের আয়তন ও গভীরতা ০ বা তার বেশি সঠিক সংখ্যা হতে হবে" },
+        { status: 400 }
+      );
+    }
+
     const updated = await updatePond({
-      id: Number(id),
-      pondCode: pond_code,
-      pondName: pond_name,
+      id: pondId,
+      pondCode: String(pond_code),
+      pondName: String(pond_name),
       location,
-      areaDecimal: area_decimal !== undefined ? Number(area_decimal) : undefined,
-      waterDepthFeet: water_depth_feet !== undefined ? Number(water_depth_feet) : undefined,
+      areaDecimal: areaNum,
+      waterDepthFeet: depthNum,
       status,
       note,
       userId: authResult.user.id,
@@ -157,11 +191,18 @@ export async function PUT(req: NextRequest) {
       },
       message: "পুকুরের তথ্য সফলভাবে হালনাগাদ করা হয়েছে",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      return NextResponse.json(
+        { status: "fail", message: "এই পুকুর কোড ইতিমধ্যে অন্য পুকুরে ব্যবহৃত হয়েছে" },
+        { status: 409 }
+      );
+    }
+    const err = error as Error & { statusCode?: number };
     console.error("Fish Ponds PUT Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to update pond" },
-      { status: 500 }
+      { status: "fail", message: err?.message || "Failed to update pond" },
+      { status: err?.statusCode || 500 }
     );
   }
 }

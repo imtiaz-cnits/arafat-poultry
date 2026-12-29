@@ -1,5 +1,13 @@
 import prisma from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
+import { round2 } from "@/lib/financial-service";
+
+function round3(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const rounded = sign * (Math.round((Math.abs(value) + Number.EPSILON) * 1000) / 1000);
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
 
 export type StockMovementType =
   | "PURCHASE_INWARD"
@@ -29,6 +37,7 @@ export interface RecordStockMovementParams {
   productId: bigint | number;
   businessUnitId?: bigint | number | null;
   movementType: StockMovementType;
+  adjustmentDirection?: "IN" | "OUT";
   quantity: number; // positive quantity
   unitPrice?: number;
   referenceType: StockReferenceType;
@@ -52,52 +61,72 @@ export async function recordStockMovement(
   const execute = async (client: Prisma.TransactionClient) => {
     const prodId = BigInt(params.productId);
     const rawQty = Number(params.quantity);
-    if (isNaN(rawQty) || rawQty <= 0) {
+    if (!Number.isFinite(rawQty) || rawQty <= 0) {
       throw new Error("Movement quantity must be greater than zero");
     }
-    const qty = rawQty;
-    const price = Number(params.unitPrice || 0);
-    const totalVal = qty * price;
+    const qty = round3(rawQty);
+    const rawPrice = Number(params.unitPrice ?? 0);
+    if (!Number.isFinite(rawPrice) || rawPrice < 0) {
+      throw new Error("Movement unit price must be a non-negative finite number");
+    }
+    const price = round2(rawPrice);
+    const totalVal = round2(qty * price);
+
+    if (!params.userId) {
+      throw new Error("User ID is required for stock movement");
+    }
 
     // 1. Lock product row FOR UPDATE
-    const [currentProd]: any = await client.$queryRawUnsafe(
-      "SELECT id, product_name, quantity, cost_price FROM products WHERE id = ? FOR UPDATE",
-      prodId
-    );
+    const lockedRows = await client.$queryRaw<
+      Array<{
+        id: bigint;
+        product_name: string;
+        quantity: string | null;
+        cost_price: string | null;
+        surface_finish: string | null;
+      }>
+    >`SELECT id, product_name, quantity, cost_price, surface_finish FROM products WHERE id = ${prodId} FOR UPDATE`;
+    const currentProd = lockedRows[0];
 
     if (!currentProd) {
       throw new Error(`Product with ID ${prodId} not found`);
     }
 
-    const currentStock = parseFloat(String(currentProd.quantity || "0"));
+    const currentStock = round3(parseFloat(String(currentProd.quantity || "0")) || 0);
 
     // 2. Classify if outward (deducts stock) or inward (adds stock)
     const isOutward =
       params.movementType === "SALE_OUTWARD" ||
       params.movementType === "INTERNAL_ISSUE_OUTWARD" ||
       params.movementType === "PURCHASE_RETURN_OUTWARD" ||
-      params.movementType === "DAMAGE_LOSS";
+      params.movementType === "DAMAGE_LOSS" ||
+      (params.movementType === "ADJUSTMENT" && params.adjustmentDirection === "OUT");
 
     let newStock: number;
     if (isOutward) {
-      if (!params.allowNegativeStock && qty > currentStock) {
+      if (!params.allowNegativeStock && qty > currentStock + 0.0005) {
         throw new Error(
           `Insufficient stock for "${currentProd.product_name}". Current stock: ${currentStock}, Requested: ${qty}`
         );
       }
-      newStock = currentStock - qty;
+      newStock = round3(currentStock - qty);
     } else {
-      newStock = currentStock + qty;
+      newStock = round3(currentStock + qty);
     }
 
-    // 3. Update products table
+    const surfaceFinish = String(currentProd.surface_finish || "");
+    const isUnifiedOrGradedEgg =
+      surfaceFinish === "EGG_UNIFIED" ||
+      surfaceFinish.startsWith("EGG_GRADE:") ||
+      surfaceFinish === "EGG_BROKEN";
+
+    // 3. Update products table (guard EGG_UNIFIED cost_price from accidental purchase overwrites)
     await client.products.update({
       where: { id: prodId },
       data: {
         quantity: String(newStock),
-        // If purchase inward, update cost price if provided
-        ...(params.movementType === "PURCHASE_INWARD" && price > 0
-          ? { cost_price: String(price) }
+        ...(params.movementType === "PURCHASE_INWARD" && price > 0 && !isUnifiedOrGradedEgg
+          ? { cost_price: price.toFixed(2) }
           : {}),
       },
     });
@@ -117,7 +146,7 @@ export async function recordStockMovement(
         stock_after: new Prisma.Decimal(newStock.toFixed(3)),
         date: params.date || new Date(),
         note: params.note || null,
-        user_id: BigInt(params.userId || 1),
+        user_id: BigInt(params.userId),
       },
     });
 

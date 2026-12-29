@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { getErrorMessage } from "@/lib/error-utils";
+import { requireAuth } from "@/lib/auth";
+import { parseFiniteNonNegative, round2 } from "@/lib/financial-service";
 import { recordActivity } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
@@ -8,36 +11,79 @@ export const dynamic = "force-dynamic";
 // GET: All Customers (Newest first, Rule 4.1)
 export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const { searchParams } = new URL(req.url);
-    const search = searchParams.get("search")?.trim().toLowerCase();
+    const search = searchParams.get("search")?.trim() || "";
+    const pageParam = searchParams.get("page");
+    const limitParam = searchParams.get("limit");
 
-    const customers = await prisma.customers.findMany({
-      orderBy: { id: "desc" },
-    });
+    let page = 1;
+    let limit: number | undefined;
+    if (pageParam !== null && pageParam !== "") {
+      const parsedPage = Number(pageParam);
+      if (!Number.isInteger(parsedPage) || parsedPage <= 0) {
+        return NextResponse.json(
+          { status: "fail", message: "Invalid page parameter" },
+          { status: 400 }
+        );
+      }
+      page = parsedPage;
+    }
+    if (limitParam !== null && limitParam !== "" && limitParam !== "all") {
+      const parsedLimit = Number(limitParam);
+      if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
+        return NextResponse.json(
+          { status: "fail", message: "Invalid limit parameter" },
+          { status: 400 }
+        );
+      }
+      limit = Math.min(parsedLimit, 500);
+    }
 
-    let formatted = customers.map((c) => ({
+    const where: Prisma.customersWhereInput = {};
+    if (search) {
+      where.OR = [
+        { customer_name: { contains: search } },
+        { mobile: { contains: search } },
+        { customer_id: { contains: search } },
+      ];
+    }
+
+    const skip = limit ? (page - 1) * limit : undefined;
+    const [customers, total] = await Promise.all([
+      prisma.customers.findMany({
+        where,
+        orderBy: { id: "desc" },
+        ...(limit ? { skip, take: limit } : {}),
+      }),
+      limit ? prisma.customers.count({ where }) : Promise.resolve(0),
+    ]);
+
+    const formatted = customers.map((c) => ({
       ...c,
       id: Number(c.id),
       user_id: Number(c.user_id),
       previous_due_amount: parseFloat(c.previous_due_amount || "0"),
     }));
 
-    if (search) {
-      formatted = formatted.filter(
-        (c) =>
-          c.customer_name.toLowerCase().includes(search) ||
-          c.mobile.includes(search) ||
-          c.customer_id.toLowerCase().includes(search)
-      );
-    }
-
     return NextResponse.json({
       status: "success",
       data: formatted,
+      ...(limit
+        ? {
+            pagination: {
+              page,
+              limit,
+              total,
+              totalPages: Math.max(1, Math.ceil(total / limit)),
+            },
+          }
+        : {}),
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load customers" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load customers") },
       { status: 500 }
     );
   }
@@ -46,16 +92,24 @@ export async function GET(req: NextRequest) {
 // POST: Create Customer (Auto generate CUST-XXXX)
 export async function POST(req: NextRequest) {
   try {
-    const user = await getAuthUser(req);
-    const fallbackUser = await prisma.users.findFirst({ select: { id: true } });
-    const userId = user?.id || (fallbackUser ? Number(fallbackUser.id) : 7);
+    const authResult = await requireAuth(req, { requiredPermission: "customers" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
 
     const body = await req.json();
     const { customer_name, mobile, address_details, email, nid, previous_due_amount } = body;
 
-    if (!customer_name || !mobile) {
+    if (typeof customer_name !== "string" || !customer_name.trim() || typeof mobile !== "string" || !mobile.trim()) {
       return NextResponse.json(
         { status: "fail", message: "Customer name and mobile number are required" },
+        { status: 400 }
+      );
+    }
+
+    const parsedPrevDue = parseFiniteNonNegative(previous_due_amount, 0);
+    if (parsedPrevDue === null) {
+      return NextResponse.json(
+        { status: "fail", message: "Previous due amount must be a valid non-negative number" },
         { status: 400 }
       );
     }
@@ -83,10 +137,10 @@ export async function POST(req: NextRequest) {
         customer_id: generatedCustomerId,
         customer_name: customer_name.trim(),
         mobile: mobile.trim(),
-        address_details: address_details || null,
-        email: email || null,
-        nid: nid || null,
-        previous_due_amount: String(previous_due_amount || "0"),
+        address_details: typeof address_details === "string" && address_details.trim() ? address_details.trim() : null,
+        email: typeof email === "string" && email.trim() ? email.trim() : null,
+        nid: typeof nid === "string" && nid.trim() ? nid.trim() : null,
+        previous_due_amount: String(round2(parsedPrevDue)),
         user_id: BigInt(userId),
       },
     });
@@ -112,9 +166,9 @@ export async function POST(req: NextRequest) {
         previous_due_amount: parseFloat(newCustomer.previous_due_amount || "0"),
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to create customer" },
+      { status: "fail", message: getErrorMessage(error, "Failed to create customer") },
       { status: 500 }
     );
   }

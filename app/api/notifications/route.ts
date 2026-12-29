@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { requireAuth } from "@/lib/auth";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -16,11 +18,13 @@ export interface NotificationItem {
 
 export async function GET(req: NextRequest) {
   try {
-    const today = new Date();
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
 
     const [allProducts, recentDueOrders, recentSales, recentLogs] = await Promise.all([
-      // Products with low or zero stock
+      // Active products with low or zero stock
       prisma.products.findMany({
+        where: { status: "active" },
         take: 100,
         orderBy: { id: "desc" },
         select: {
@@ -182,10 +186,10 @@ export async function GET(req: NextRequest) {
         items: notifications,
       },
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Notifications API error:", err);
     return NextResponse.json(
-      { status: "error", message: err?.message || "Failed to fetch notifications" },
+      { status: "error", message: getErrorMessage(err, "Failed to fetch notifications") },
       { status: 500 }
     );
   }

@@ -1,22 +1,36 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
+import { isAdminRole } from "@/lib/roles";
 import fs from "fs/promises";
 import path from "path";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    const authUser = await getAuthUser(req);
-    if (!authUser) {
-      return NextResponse.json({ status: "fail", message: "Unauthorized" }, { status: 401 });
-    }
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const authUser = authResult.user;
 
     const formData = await req.formData();
     const file = formData.get("avatar") as File | null;
     const targetUserIdStr = (formData.get("userId") as string | null)?.trim();
+
+    if (
+      targetUserIdStr &&
+      targetUserIdStr !== "new" &&
+      targetUserIdStr !== "temp" &&
+      targetUserIdStr !== String(authUser.id) &&
+      !isAdminRole(authUser.role)
+    ) {
+      return NextResponse.json(
+        { status: "fail", message: "Forbidden: Cannot update another user's avatar" },
+        { status: 403 }
+      );
+    }
 
     if (!file) {
       return NextResponse.json({ status: "fail", message: "No avatar image file provided" }, { status: 400 });
@@ -76,9 +90,9 @@ export async function POST(req: NextRequest) {
       message: "Profile image uploaded successfully",
       img_url: imgUrl,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to upload avatar" },
+      { status: "fail", message: getErrorMessage(error, "Failed to upload avatar") },
       { status: 500 }
     );
   }

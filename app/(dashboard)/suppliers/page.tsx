@@ -1,27 +1,21 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { safeFetchJson } from "@/lib/client-fetch";
 import Link from "next/link";
 import {
   Truck,
   Plus,
   Search,
-  Building2,
-  Phone,
-  Mail,
-  MapPin,
   Wallet,
-  ArrowUpRight,
   Edit2,
   Trash2,
   X,
   Loader2,
-  DollarSign,
-  Download,
-  Receipt,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
-import { CustomSelect, CustomDatePicker, Pagination, DeleteConfirmModal, TableSkeleton, CardSkeleton , PageSkeleton } from "@/components/ui";
+import { CustomSelect, CustomDatePicker, Pagination, DeleteConfirmModal, CardSkeleton , PageSkeleton } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 
 interface Supplier {
@@ -41,10 +35,12 @@ export default function SuppliersPage() {
   const { toast } = useToast();
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const submitInFlightRef = useRef(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [isPending, startTransition] = useTransition();
 
   // Modals
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -75,24 +71,29 @@ export default function SuppliersPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Fetch suppliers
-  const loadSuppliers = async () => {
+  const loadSuppliers = useCallback(async (signal?: AbortSignal) => {
     try {
       setLoading(true);
-      const res = await fetch(`/api/suppliers?search=${encodeURIComponent(search)}`);
-      const data = await res.json();
-      if (data.status === "success") {
-        setSuppliers(data.data);
+      const res = await safeFetchJson(`/api/suppliers?search=${encodeURIComponent(debouncedSearch)}`, {
+        signal,
+      });
+      if (res.aborted) return;
+      if (res.ok && res.data?.status === "success") {
+        setSuppliers(res.data.data);
       }
-    } catch (err) {
-      console.error(err);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+        setInitialLoaded(true);
+      }
     }
-  };
+  }, [debouncedSearch]);
 
   useEffect(() => {
-    loadSuppliers();
-  }, [search]);
+    const controller = new AbortController();
+    loadSuppliers(controller.signal);
+    return () => controller.abort();
+  }, [loadSuppliers]);
 
   // Open Edit Modal
   const handleOpenEdit = (s: Supplier) => {
@@ -126,11 +127,13 @@ export default function SuppliersPage() {
   // Submit Supplier Add/Edit
   const handleSubmitSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!formData.name.trim() || !formData.company.trim() || !formData.mobile.trim()) {
       setErrorMsg("Name, Company, and Mobile number are required!");
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       setSaving(true);
       setErrorMsg(null);
@@ -140,14 +143,13 @@ export default function SuppliersPage() {
         : "/api/suppliers";
       const method = selectedSupplier ? "PUT" : "POST";
 
-      const res = await fetch(url, {
+      const res = await safeFetchJson(url, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(formData),
       });
 
-      const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         setIsAddModalOpen(false);
         setSelectedSupplier(null);
         setFormData({
@@ -166,11 +168,10 @@ export default function SuppliersPage() {
         setCurrentPage(1);
         loadSuppliers();
       } else {
-        setErrorMsg(data.message || "Failed to save supplier");
+        setErrorMsg(res.errorMessage || res.data?.message || "Failed to save supplier");
       }
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Communication error");
     } finally {
+      submitInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -178,13 +179,14 @@ export default function SuppliersPage() {
   // Submit Due Payment
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSupplier || !paymentData.paid_amount) return;
+    if (!selectedSupplier || !paymentData.paid_amount || submitInFlightRef.current) return;
 
+    submitInFlightRef.current = true;
     try {
       setSaving(true);
       setErrorMsg(null);
 
-      const res = await fetch("/api/suppliers/due-collection", {
+      const res = await safeFetchJson("/api/suppliers/due-collection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -197,19 +199,17 @@ export default function SuppliersPage() {
         }),
       });
 
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         setIsPayModalOpen(false);
         setSelectedSupplier(null);
         toast.success("Due payment recorded successfully!");
         setCurrentPage(1);
         loadSuppliers();
       } else {
-        setErrorMsg(data?.message || `Failed to process payment (Status ${res.status})`);
+        setErrorMsg(res.errorMessage || res.data?.message || `Failed to process payment (Status ${res.status})`);
       }
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Communication error");
     } finally {
+      submitInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -228,24 +228,22 @@ export default function SuppliersPage() {
   };
 
   const confirmDeleteSupplier = async () => {
-    if (!supplierToDelete) return;
+    if (!supplierToDelete || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setDeleting(true);
     try {
-      const res = await fetch(`/api/suppliers/${supplierToDelete.id}`, { method: "DELETE" });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.status === "success") {
+      const res = await safeFetchJson(`/api/suppliers/${supplierToDelete.id}`, { method: "DELETE" });
+      if (res.ok && res.data?.status === "success") {
         toast.success("সরবরাহকারী সফলভাবে মুছে ফেলা হয়েছে!");
         setSupplierToDelete(null);
         setCurrentPage(1);
         loadSuppliers();
       } else {
-        toast.error(data?.message || "সরবরাহকারী মুছে ফেলা সম্ভব নয়!", "ত্রুটি");
+        toast.error(res.errorMessage || res.data?.message || "সরবরাহকারী মুছে ফেলা সম্ভব নয়!", "ত্রুটি");
         setSupplierToDelete(null);
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর: সরবরাহকারী মুছে ফেলা সম্ভব হয়নি!", "ত্রুটি");
-      setSupplierToDelete(null);
     } finally {
+      submitInFlightRef.current = false;
       setDeleting(false);
     }
   };
@@ -262,7 +260,7 @@ export default function SuppliersPage() {
 
   const totalPayableDue = suppliers.reduce((sum, s) => sum + s.purchase_payable_amount, 0);
 
-  if (loading && suppliers.length === 0) {
+  if (loading && !initialLoaded) {
 
     return <PageSkeleton />;
 
@@ -365,7 +363,7 @@ export default function SuppliersPage() {
               ) : suppliers.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="text-center text-slate-400 font-bold p-[10px]">
-                    No suppliers found. Click "+ Add Supplier" to create one.
+                    No suppliers found. Click &quot;+ Add Supplier&quot; to create one.
                   </td>
                 </tr>
               ) : (

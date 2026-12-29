@@ -1,17 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
-import { getAccountByPaymentMethod, recordFinancialTransaction } from "@/lib/financial-service";
+import {
+  getAccountByPaymentMethod,
+  parseFiniteNonNegative,
+  parsePositiveIntId,
+  recordFinancialTransaction,
+  round2,
+  toDhakaDateColumn,
+} from "@/lib/financial-service";
+import { allocatePaymentToSupplierPurchases } from "@/lib/party-ledger-service";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    const user = await getAuthUser(req);
-    const fallbackUser = await prisma.users.findFirst({ select: { id: true } });
-    const userId = user?.id || (fallbackUser ? Number(fallbackUser.id) : 7);
+    const authResult = await requireAuth(req, { requiredPermission: "suppliers" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = BigInt(authResult.user.id);
 
     const body = await req.json();
     const {
@@ -25,164 +33,98 @@ export async function POST(req: NextRequest) {
       note,
     } = body;
 
-    if (!supplier_id || !paid_amount) {
+    const suppId = parsePositiveIntId(supplier_id);
+    if (!suppId) {
       return NextResponse.json(
-        { status: "fail", message: "Supplier and paid amount are required" },
+        { status: "fail", message: "Valid supplier ID is required" },
         { status: 400 }
       );
     }
 
-    const suppId = BigInt(supplier_id);
-    const paidNum = Math.max(0, parseFloat(String(paid_amount || "0")));
-    const discNum = Math.max(0, parseFloat(String(discount_amount || "0")));
-    const colDate = due_collection_date ? new Date(due_collection_date) : new Date();
+    const parsedPaid = parseFiniteNonNegative(paid_amount, 0);
+    const parsedDisc = parseFiniteNonNegative(discount_amount, 0);
+    if (parsedPaid === null || parsedDisc === null) {
+      return NextResponse.json(
+        { status: "fail", message: "Paid and discount amounts must be non-negative finite numbers" },
+        { status: 400 }
+      );
+    }
+
+    const paidNum = round2(parsedPaid);
+    const discNum = round2(parsedDisc);
+    const deduction = round2(paidNum + discNum);
+    if (deduction <= 0) {
+      return NextResponse.json(
+        { status: "fail", message: "Either paid amount or discount amount must be greater than zero" },
+        { status: 400 }
+      );
+    }
+
+    let targetPurchaseId: bigint | null = null;
+    if (purchase_id !== undefined && purchase_id !== null && purchase_id !== "") {
+      targetPurchaseId = parsePositiveIntId(purchase_id);
+      if (!targetPurchaseId) {
+        return NextResponse.json({ status: "fail", message: "Invalid purchase ID" }, { status: 400 });
+      }
+    }
+
+    if (due_collection_date && isNaN(new Date(due_collection_date).getTime())) {
+      return NextResponse.json({ status: "fail", message: "Invalid collection date" }, { status: 400 });
+    }
+    const colDate = toDhakaDateColumn(due_collection_date);
 
     const result = await prisma.$transaction(async (tx) => {
-      const supplier = await tx.suppliers.findUnique({
-        where: { id: suppId },
-      });
+      // Lock supplier row FOR UPDATE before computing/updating balance
+      const lockedSuppliers = await tx.$queryRaw<
+        Array<{ id: bigint; name: string; company: string | null; purchase_payable_amount: string | null }>
+      >`SELECT id, name, company, purchase_payable_amount FROM suppliers WHERE id = ${suppId} FOR UPDATE`;
+      const supplier = lockedSuppliers[0];
 
       if (!supplier) {
-        throw new Error("Supplier not found");
+        throw new Error("NOT_FOUND");
       }
 
-      const currentDue = parseFloat(supplier.purchase_payable_amount || "0");
-      const deduction = paidNum + discNum;
-      const newDue = Number(Math.max(0, currentDue - deduction).toFixed(2));
+      const currentDue = round2(parseFloat(supplier.purchase_payable_amount || "0") || 0);
+      const newDue = round2(Math.max(0, currentDue - deduction));
 
-      // 1. Create due collection record
+      // 1. Create due collection record with clean 2-decimal snapshots
       const collection = await tx.supplier_due_collections.create({
         data: {
           supplier_id: suppId,
-          paid_amount: String(paidNum),
-          discount_amount: String(discNum),
-          due_amount: String(newDue),
-          purchase_payable_amount: String(currentDue),
+          paid_amount: paidNum.toFixed(2),
+          discount_amount: discNum.toFixed(2),
+          due_amount: newDue.toFixed(2),
+          purchase_payable_amount: currentDue.toFixed(2),
           payment_method: payment_method || "Cash",
           transaction_id: transaction_id || null,
           payment_status: newDue <= 0 ? "Paid" : "Partial",
           due_collection_date: colDate,
-          user_id: BigInt(userId),
+          user_id: userId,
         },
       });
 
-      // 2. Update supplier's balance
+      // 2. Update supplier balance
       await tx.suppliers.update({
         where: { id: suppId },
         data: {
-          purchase_payable_amount: String(newDue),
+          purchase_payable_amount: newDue.toFixed(2),
         },
       });
 
-      // 3. Allocate payment & discount to target purchase (if provided) and FIFO across oldest unpaid purchases
-      let remainingPaid = paidNum;
-      let remainingDiscount = discNum;
-      const allocatedPurchaseNos: string[] = [];
-
-      const applyToPurchase = async (pur: {
-        id: bigint;
-        purchase_id: string;
-        paid_amount: string | null;
-        due_amount: string | null;
-      }) => {
-        const curPurDue = parseFloat(pur.due_amount || "0");
-        if (curPurDue <= 0 || (remainingPaid <= 0 && remainingDiscount <= 0)) return;
-
-        const curPurPaid = parseFloat(pur.paid_amount || "0");
-        const paidAlloc = Number(Math.min(remainingPaid, curPurDue).toFixed(2));
-        const dueAfterPaid = Number(Math.max(0, curPurDue - paidAlloc).toFixed(2));
-        const discAlloc = Number(Math.min(remainingDiscount, dueAfterPaid).toFixed(2));
-        const totalAlloc = Number((paidAlloc + discAlloc).toFixed(2));
-
-        if (totalAlloc <= 0) return;
-
-        const newPurPaid = Number((curPurPaid + paidAlloc).toFixed(2));
-        const newPurDue = Number(Math.max(0, curPurDue - totalAlloc).toFixed(2));
-
-        await tx.purchases.update({
-          where: { id: pur.id },
-          data: {
-            paid_amount: String(newPurPaid),
-            due_amount: String(newPurDue),
-          },
-        });
-
-        if (paidAlloc > 0) {
-          await tx.purchase_payment_details.create({
-            data: {
-              purchases_id: pur.id,
-              paid_amount: String(paidAlloc),
-              payment_method: payment_method || "Cash",
-              transaction_id: transaction_id || null,
-              purchase_due_collection_date: colDate,
-              payment_status: newPurDue <= 0 ? "Paid" : "Partial",
-              user_id: BigInt(userId),
-            },
-          });
-        }
-
-        allocatedPurchaseNos.push(pur.purchase_id);
-        remainingPaid = Number(Math.max(0, remainingPaid - paidAlloc).toFixed(2));
-        remainingDiscount = Number(Math.max(0, remainingDiscount - discAlloc).toFixed(2));
-      };
-
-      if (purchase_id) {
-        const targetPur = await tx.purchases.findUnique({
-          where: { id: BigInt(purchase_id) },
-          select: { id: true, purchase_id: true, paid_amount: true, due_amount: true },
-        });
-        if (targetPur) {
-          await applyToPurchase(targetPur);
-        }
-      }
-
-      if (remainingPaid > 0 || remainingDiscount > 0) {
-        const allSupplierPurchases = await tx.purchases.findMany({
-          where: {
-            supplier_id: suppId,
-            ...(purchase_id ? { id: { not: BigInt(purchase_id) } } : {}),
-          },
-          orderBy: { id: "asc" },
-          select: { id: true, purchase_id: true, paid_amount: true, due_amount: true },
-        });
-
-        const unpaidPurchases = allSupplierPurchases.filter(
-          (p) => parseFloat(p.due_amount || "0") > 0
-        );
-
-        for (const pur of unpaidPurchases) {
-          if (remainingPaid <= 0 && remainingDiscount <= 0) break;
-          await applyToPurchase(pur);
-        }
-      }
-
-      // 3b. Reconcile any remaining historical purchase due drift so sum(purchases.due_amount) <= newDue
-      const postPurchases = await tx.purchases.findMany({
-        where: { supplier_id: suppId },
-        orderBy: { id: "asc" },
-        select: { id: true, paid_amount: true, due_amount: true },
+      // 3. Allocate payment & discount FIFO across unpaid purchases
+      const allocatedPurchaseNos = await allocatePaymentToSupplierPurchases(tx, {
+        supplierId: suppId,
+        paidAmount: paidNum,
+        discountAmount: discNum,
+        targetPurchaseId,
+        newSupplierPayable: newDue,
+        paymentMethod: payment_method,
+        transactionId: transaction_id,
+        collectionDate: colDate,
+        userId,
       });
-      const postUnpaid = postPurchases.filter((p) => parseFloat(p.due_amount || "0") > 0);
-      const postDueSum = postUnpaid.reduce((s, p) => s + parseFloat(p.due_amount || "0"), 0);
-      let drift = Number(Math.max(0, postDueSum - newDue).toFixed(2));
-      if (drift > 0.005) {
-        for (const pur of postUnpaid) {
-          if (drift <= 0.005) break;
-          const curDue = parseFloat(pur.due_amount || "0");
-          const curPaid = parseFloat(pur.paid_amount || "0");
-          const alloc = Number(Math.min(drift, curDue).toFixed(2));
-          await tx.purchases.update({
-            where: { id: pur.id },
-            data: {
-              paid_amount: String(Number((curPaid + alloc).toFixed(2))),
-              due_amount: String(Number(Math.max(0, curDue - alloc).toFixed(2))),
-            },
-          });
-          drift = Number(Math.max(0, drift - alloc).toFixed(2));
-        }
-      }
 
-      // 4. Record Party Ledger Entry (chronological balance sync without double-deducting supplier payable)
+      // 4. Record Party Ledger Entry
       const purSuffix =
         allocatedPurchaseNos.length > 0 ? ` | ক্রয় মেমো: ${allocatedPurchaseNos.join(", ")}` : "";
       const ledgerNote =
@@ -207,38 +149,37 @@ export async function POST(req: NextRequest) {
           balance: new Prisma.Decimal(newDue.toFixed(2)),
           date: colDate,
           note: ledgerNote,
-          user_id: BigInt(userId),
+          user_id: userId,
         },
       });
 
-      // 5. Record Financial Account Outflow
+      // 5. Record Financial Account Outflow atomically inside the same transaction (no silent catch!)
       if (paidNum > 0) {
-        try {
-          const account = await getAccountByPaymentMethod(payment_method || "Cash", tx);
-          if (account) {
-            await recordFinancialTransaction(
-              {
-                accountId: account.id,
-                transactionType: "OUTFLOW",
-                amount: paidNum,
-                referenceType: "PURCHASE_PAYMENT",
-                referenceId: collection.id,
-                referenceNo: transaction_id || `SUP-PAY-${collection.id}`,
-                date: colDate,
-                note: `Supplier Due Payment to ${supplier.name || supplier.company}${purSuffix}`,
-                userId,
-                allowOverdraft: true,
-              },
-              tx
-            );
-          }
-        } catch {}
+        const account = await getAccountByPaymentMethod(payment_method || "Cash", tx);
+        if (!account) {
+          throw new Error("পরিশোধের আর্থিক অ্যাকাউন্ট পাওয়া যায়নি");
+        }
+        await recordFinancialTransaction(
+          {
+            accountId: account.id,
+            transactionType: "OUTFLOW",
+            amount: paidNum,
+            referenceType: "PURCHASE_PAYMENT",
+            referenceId: collection.id,
+            referenceNo: transaction_id || `SUP-PAY-${collection.id}`,
+            date: colDate,
+            note: `Supplier Due Payment to ${supplier.name || supplier.company}${purSuffix}`,
+            userId,
+            allowOverdraft: true,
+          },
+          tx
+        );
       }
 
       return {
         collection,
         newDue,
-        supplierName: supplier.name || supplier.company,
+        supplierName: supplier.name || supplier.company || `Supplier #${suppId}`,
         allocatedPurchaseNos,
       };
     });
@@ -246,11 +187,11 @@ export async function POST(req: NextRequest) {
     try {
       await recordActivity({
         req,
-        userId,
+        userId: Number(userId),
         action: "DUE_COLLECTION",
         module: "Suppliers",
         entityId: String(result.collection.id),
-        description: `Paid supplier due ৳ ${paidNum.toLocaleString()} to "${result.supplierName}". Remaining Payable: ৳ ${result.newDue.toLocaleString()}. Method: ${payment_method || "Cash"}.`,
+        description: `Paid supplier due ৳ ${paidNum.toLocaleString()} (Discount: ৳ ${discNum.toLocaleString()}) to "${result.supplierName}". Remaining Payable: ৳ ${result.newDue.toLocaleString()}. Method: ${payment_method || "Cash"}.`,
       });
     } catch {}
 
@@ -261,10 +202,14 @@ export async function POST(req: NextRequest) {
       collection_id: Number(result.collection.id),
       allocated_purchases: result.allocatedPurchaseNos,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : "";
+    if (msg === "NOT_FOUND") {
+      return NextResponse.json({ status: "fail", message: "Supplier not found" }, { status: 404 });
+    }
     console.error("Supplier Due Collection Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to record due payment" },
+      { status: "fail", message: msg || "Failed to record due payment" },
       { status: 500 }
     );
   }

@@ -12,7 +12,9 @@ export function cn(...inputs: ClassValue[]) {
  * Format number or Prisma Decimal into dynamic Bangladeshi Currency format
  * e.g. 24800.5 -> "৳ 24,800.50"
  */
-export function formatBdCurrency(amount: any): string {
+export function formatBdCurrency(
+  amount: number | string | { toString: () => string } | null | undefined
+): string {
   if (amount === null || amount === undefined) {
     return '৳ 0.00';
   }

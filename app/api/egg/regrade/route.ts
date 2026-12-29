@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth";
 import { regradeEggs } from "@/lib/egg-service";
+import { parseFinitePositive, parsePositiveIntId } from "@/lib/financial-service";
 import { recordActivity } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
@@ -15,25 +16,34 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { source_product_id, destination_product_id, quantity_pieces, date, note } = body;
 
-    if (!source_product_id || !destination_product_id) {
+    const sourceId = parsePositiveIntId(source_product_id);
+    const destId = parsePositiveIntId(destination_product_id);
+    if (!sourceId || !destId) {
       return NextResponse.json(
         { status: "fail", message: "উৎস এবং গন্তব্য গ্রেড নির্বাচন আবশ্যক" },
         { status: 400 }
       );
     }
 
-    const pieces = parseInt(quantity_pieces);
-    if (!pieces || pieces <= 0) {
+    const parsedQty = parseFinitePositive(quantity_pieces);
+    if (parsedQty === null || !Number.isInteger(parsedQty) || parsedQty <= 0) {
       return NextResponse.json(
-        { status: "fail", message: "স্থানান্তরযোগ্য ডিমের সংখ্যা ০-এর বেশি হতে হবে" },
+        { status: "fail", message: "স্থানান্তরযোগ্য ডিমের সংখ্যা ০-এর বেশি পূর্ণ সংখ্যা হতে হবে" },
+        { status: 400 }
+      );
+    }
+
+    if (date && isNaN(new Date(date).getTime())) {
+      return NextResponse.json(
+        { status: "fail", message: "সঠিক তারিখ প্রদান করুন" },
         { status: 400 }
       );
     }
 
     const result = await regradeEggs({
-      sourceProductId: source_product_id,
-      destinationProductId: destination_product_id,
-      quantityPieces: pieces,
+      sourceProductId: sourceId,
+      destinationProductId: destId,
+      quantityPieces: parsedQty,
       date: date ? new Date(date) : new Date(),
       note,
       userId: authResult.user.id,
@@ -45,20 +55,21 @@ export async function POST(req: NextRequest) {
         userId: authResult.user.id,
         action: "ADJUST",
         module: "Poultry & Egg",
-        description: `Regraded ${pieces} eggs from product #${source_product_id} to #${destination_product_id}`,
+        description: `Regraded ${parsedQty} eggs from product #${sourceId} to #${destId}`,
       });
     } catch {}
 
     return NextResponse.json({
       status: "success",
-      message: `${pieces}টি ডিম সফলভাবে রিগ্রেড করা হয়েছে`,
+      message: `${parsedQty}টি ডিম সফলভাবে রিগ্রেড করা হয়েছে`,
       data: result,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const err = error as Error & { statusCode?: number };
     console.error("Regrade POST Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to regrade eggs" },
-      { status: 400 }
+      { status: "fail", message: err?.message || "Failed to regrade eggs" },
+      { status: err?.statusCode || 400 }
     );
   }
 }

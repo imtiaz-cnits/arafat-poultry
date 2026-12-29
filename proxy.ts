@@ -1,25 +1,69 @@
 import { NextRequest, NextResponse } from "next/server";
 
-function isValidToken(token: string | undefined): boolean {
+function base64UrlToUint8Array(input: string): Uint8Array {
+  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((input.length + 3) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T | null {
+  try {
+    const bytes = base64UrlToUint8Array(segment);
+    const text = new TextDecoder().decode(bytes);
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function isValidToken(token: string | undefined): Promise<boolean> {
   if (!token) return false;
+  const secret = process.env.JWT_SECRET?.trim();
+  if (!secret) return false;
+
   try {
     const parts = token.split(".");
     if (parts.length !== 3) return false;
-    // Decode base64 payload
-    const payloadJson = Buffer.from(parts[1], "base64").toString("utf8");
-    const payload = JSON.parse(payloadJson);
-    if (!payload || !payload.userId) return false;
-    // Verify 24h expiration timestamp
-    if (payload.exp && Date.now() >= payload.exp * 1000) {
+
+    const [headerB64, payloadB64, signatureB64] = parts;
+    const header = decodeBase64UrlJson<{ alg?: string }>(headerB64);
+    if (!header || header.alg !== "HS256") return false;
+
+    const payload = decodeBase64UrlJson<{ userId?: unknown; id?: unknown; exp?: unknown }>(payloadB64);
+    const userId = Number(payload?.userId ?? payload?.id);
+    if (!payload || !Number.isInteger(userId) || userId <= 0) return false;
+
+    if (typeof payload.exp !== "number" || Date.now() >= payload.exp * 1000) {
       return false;
     }
-    return true;
+
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+
+    const signatureBytes = base64UrlToUint8Array(signatureB64);
+    const dataBytes = encoder.encode(`${headerB64}.${payloadB64}`);
+    return await crypto.subtle.verify(
+      "HMAC",
+      key,
+      signatureBytes as BufferSource,
+      dataBytes as BufferSource
+    );
   } catch {
     return false;
   }
 }
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // Skip static resources and API calls
@@ -32,7 +76,7 @@ export function proxy(request: NextRequest) {
   }
 
   const token = request.cookies.get("token")?.value;
-  const authenticated = isValidToken(token);
+  const authenticated = await isValidToken(token);
 
   // If user is already authenticated and visits /login, redirect to /dashboard
   if (pathname === "/login") {

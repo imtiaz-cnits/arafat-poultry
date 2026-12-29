@@ -1,8 +1,7 @@
-import { getAuthUser, hashPassword } from "@/lib/auth";
+import { requireAuth, hashPassword } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import { recordActivity } from "@/lib/audit-service";
 import {
-  isAdminRole,
   isProtectedSuperAdmin,
   isSuperAdminRole,
   isDevUser,
@@ -17,8 +16,10 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const authUser = await getAuthUser(req);
-    if (!authUser || (!isDevUser(authUser.email) && !isSuperAdminRole(authUser.role))) {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const authUser = authResult.user;
+    if (!isDevUser(authUser.email) && !isSuperAdminRole(authUser.role)) {
       return NextResponse.json({ status: "fail", message: "অননুমোদিত: শুধুমাত্র সুপার অ্যাডমিন ব্যবহারকারী সম্পাদনা করতে পারবেন" }, { status: 403 });
     }
 
@@ -106,10 +107,9 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const authUser = await getAuthUser(req);
-    if (!authUser || !isSuperAdminRole(authUser.role)) {
-      return NextResponse.json({ status: "fail", message: "অননুমোদিত: শুধুমাত্র সুপার অ্যাডমিন ব্যবহারকারী মুছে ফেলতে পারবেন" }, { status: 403 });
-    }
+    const authResult = await requireAuth(req, { requiredRole: "super_admin" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const authUser = authResult.user;
 
     const { id } = await params;
     const targetUserId = BigInt(id);

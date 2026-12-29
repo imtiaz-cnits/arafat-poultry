@@ -3,7 +3,8 @@ import { PageSkeleton } from "@/components/ui/table-skeleton";
 
 import { isDevUser } from "@/lib/roles";
 
-import { useState, useEffect, useRef } from "react";
+import { useCallback, useState, useEffect, useRef } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import Link from "next/link";
 import Image from "next/image";
 import {
@@ -22,11 +23,9 @@ import {
   Clock,
   RotateCcw,
   SlidersHorizontal,
-  X,
   Crown,
   Briefcase,
   UserCheck,
-  AlertTriangle,
   Loader2,
 } from "lucide-react";
 import { useToast } from "@/components/ui/toast";
@@ -137,18 +136,30 @@ export default function UserLogsPage() {
 
   // Read current user role from localStorage
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem("user");
-      if (stored) {
-        const u = JSON.parse(stored);
-        if (u.email) setCurrentUserEmail(u.email);
-        if (u.role) setCurrentUserRole(u.role);
-      }
-    } catch {}
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      try {
+        const stored = localStorage.getItem("user");
+        if (stored) {
+          const u = JSON.parse(stored);
+          if (u.email) setCurrentUserEmail(u.email);
+          if (u.role) setCurrentUserRole(u.role);
+        }
+      } catch {}
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
+  const searchRef = useRef(search);
+  useEffect(() => {
+    searchRef.current = search;
+  }, [search]);
+
   // Fetch logs from API
-  async function fetchLogs(page = currentPage, isRefresh = false) {
+  const fetchLogs = useCallback(async (page = currentPage, isRefresh = false, searchOverride?: string) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
 
@@ -157,7 +168,8 @@ export default function UserLogsPage() {
       const params = new URLSearchParams();
       params.set("page", String(page));
       params.set("limit", String(pageSize));
-      if (search.trim()) params.set("search", search.trim());
+      const activeSearch = (searchOverride ?? searchRef.current).trim();
+      if (activeSearch) params.set("search", activeSearch);
       if (selectedUser !== "all") params.set("user_id", selectedUser);
       if (selectedAction !== "all") params.set("action", selectedAction);
       if (selectedModule !== "all") params.set("module", selectedModule);
@@ -181,23 +193,29 @@ export default function UserLogsPage() {
       } else {
         toast.error(data?.message || "Failed to load activity logs");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "Communication error loading activity logs");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "Communication error loading activity logs"));
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }
+  }, [currentPage, pageSize, selectedUser, selectedAction, selectedModule, toast]);
 
   // Trigger search on mount and filter changes
   useEffect(() => {
-    fetchLogs(currentPage);
-  }, [currentPage, pageSize, selectedUser, selectedAction, selectedModule]);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void fetchLogs(currentPage);
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentPage, fetchLogs]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setCurrentPage(1);
-    fetchLogs(1);
+    fetchLogs(1, false, search);
   };
 
   const handleResetFilters = () => {
@@ -227,8 +245,8 @@ export default function UserLogsPage() {
       } else {
         toast.error(data?.message || "Failed to clear logs");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "Error clearing logs");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "Error clearing logs"));
     } finally {
       setClearing(false);
     }

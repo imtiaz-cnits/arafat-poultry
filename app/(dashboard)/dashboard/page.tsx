@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { formatBdCurrency, formatBdDate } from "@/lib/utils";
+import { safeFetchJson } from "@/lib/client-fetch";
 import { DashboardSkeleton } from "@/components/ui/table-skeleton";
 import { CustomSelect } from "@/components/ui/custom-select";
 import { CustomDatePicker } from "@/components/ui/date-picker";
@@ -10,9 +11,7 @@ import {
   TrendingUp,
   Receipt,
   Wallet,
-  ShoppingBag,
   ArrowUpRight,
-  ShoppingCart,
   PlusCircle,
   Truck,
   Users,
@@ -105,19 +104,34 @@ export default function DashboardPage() {
   const [userRole, setUserRole] = useState("admin");
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem("user");
-      if (raw) {
-        const u = JSON.parse(raw);
-        if (u.role) setUserRole(u.role);
-      }
-    } catch {}
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      try {
+        const raw = localStorage.getItem("user");
+        if (raw) {
+          const u = JSON.parse(raw);
+          if (u.role) setUserRole(u.role);
+        }
+      } catch {}
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const canSeeProfit = userRole === "admin" || userRole === "super_admin";
 
+  const fetchAbortRef = useRef<AbortController | null>(null);
+
   const fetchStats = useCallback(
     async (selectedPeriod: string, fDate?: string, tDate?: string) => {
+      if (fetchAbortRef.current) {
+        fetchAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+
       setLoading(true);
       try {
         let url = `/api/dashboard/stats?period=${selectedPeriod}`;
@@ -127,29 +141,39 @@ export default function DashboardPage() {
           if (effFrom) url += `&from_date=${effFrom}`;
           if (effTo) url += `&to_date=${effTo}`;
         }
-        const res = await fetch(url);
-        const data = await res.json();
-        if (data.status === "success" && data.data) {
-          setSummary(data.data.summary);
-          setRecentOrders(data.data.recentOrders || []);
-          if (data.data.trend) setTrendData(data.data.trend);
-          if (data.data.distribution) setDistribution(data.data.distribution);
+        const res = await safeFetchJson(url, { signal: controller.signal });
+        if (res.aborted) return;
+        if (res.ok && res.data?.status === "success" && res.data.data) {
+          setSummary(res.data.data.summary);
+          setRecentOrders(res.data.data.recentOrders || []);
+          if (res.data.data.trend) setTrendData(res.data.data.trend);
+          if (res.data.data.distribution) setDistribution(res.data.data.distribution);
         }
-      } catch (err) {
-        console.error("Failed to load dashboard metrics:", err);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     },
     [fromDate, toDate]
   );
 
   useEffect(() => {
-    if (period !== "custom") {
-      fetchStats(period);
-    } else if (fromDate && toDate) {
-      fetchStats("custom", fromDate, toDate);
-    }
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (period !== "custom") {
+        void fetchStats(period);
+      } else if (fromDate && toDate) {
+        void fetchStats("custom", fromDate, toDate);
+      }
+    });
+    return () => {
+      active = false;
+      if (fetchAbortRef.current) {
+        fetchAbortRef.current.abort();
+      }
+    };
   }, [period, fetchStats, fromDate, toDate]);
 
   if (loading && summary.totalOrders === 0 && summary.totalProducts === 0) {
@@ -185,7 +209,8 @@ export default function DashboardPage() {
               onChange={(val) => {
                 setPeriod(val);
                 if (val !== "custom") {
-                  fetchStats(val, "", "");
+                  setFromDate("");
+                  setToDate("");
                 }
               }}
               placeholder="সময়কাল নির্বাচন"
@@ -200,7 +225,6 @@ export default function DashboardPage() {
                   value={fromDate}
                   onChange={(val) => {
                     setFromDate(val);
-                    fetchStats("custom", val, toDate);
                   }}
                   placeholder="শুরুর তারিখ"
                   allowClear
@@ -212,7 +236,6 @@ export default function DashboardPage() {
                   value={toDate}
                   onChange={(val) => {
                     setToDate(val);
-                    fetchStats("custom", fromDate, val);
                   }}
                   placeholder="শেষ তারিখ"
                   allowClear

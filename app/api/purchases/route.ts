@@ -1,9 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { requireAuth } from "@/lib/auth";
+import { getErrorMessage } from "@/lib/error-utils";
 import { recordStockMovement } from "@/lib/stock-service";
 import { recordPartyTransaction } from "@/lib/party-ledger-service";
-import { recordFinancialTransaction, getAccountByPaymentMethod } from "@/lib/financial-service";
+import {
+  recordFinancialTransaction,
+  getAccountByPaymentMethod,
+  parsePositiveIntId,
+  parseFinitePositive,
+  parseFiniteNonNegative,
+  round2,
+} from "@/lib/financial-service";
 import { logAudit } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
@@ -18,18 +27,51 @@ function generatePurchaseNumber(): string {
 // GET: All Purchases (Latest first, Rule 4.1)
 export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "purchases" });
+    if (authResult.errorResponse) {
+      return authResult.errorResponse;
+    }
+
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search")?.trim().toLowerCase();
     const supplierId = searchParams.get("supplier_id");
     const limitParam = searchParams.get("limit");
-    const limit = limitParam && limitParam !== "all" && !isNaN(Number(limitParam)) ? Number(limitParam) : undefined;
+    let limit: number | undefined;
+    if (limitParam && limitParam !== "all") {
+      const parsedLimit = Number(limitParam);
+      if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
+        return NextResponse.json(
+          { status: "fail", message: "Invalid limit parameter" },
+          { status: 400 }
+        );
+      }
+      limit = Math.min(parsedLimit, 1000);
+    }
 
-    const where: any = {};
-    if (supplierId) where.supplier_id = BigInt(supplierId);
+    const where: Prisma.purchasesWhereInput = {};
+    if (supplierId !== null && supplierId !== "") {
+      const parsedSuppId = parsePositiveIntId(supplierId);
+      if (!parsedSuppId) {
+        return NextResponse.json(
+          { status: "fail", message: "Invalid supplier_id parameter" },
+          { status: 400 }
+        );
+      }
+      where.supplier_id = parsedSuppId;
+    }
+
+    if (search) {
+      where.OR = [
+        { purchase_id: { contains: search } },
+        { referance_no: { contains: search } },
+        { suppliers: { name: { contains: search } } },
+        { suppliers: { company: { contains: search } } },
+      ];
+    }
 
     const purchases = await prisma.purchases.findMany({
       where,
-      ...(limit ? { take: limit } : {}),
+      ...(!search && limit ? { take: limit } : {}),
       orderBy: { id: "desc" },
       include: {
         suppliers: {
@@ -121,14 +163,18 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    if (limit && formatted.length > limit) {
+      formatted = formatted.slice(0, limit);
+    }
+
     return NextResponse.json({
       status: "success",
       data: formatted,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Purchases GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load purchases" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load purchases") },
       { status: 500 }
     );
   }
@@ -137,7 +183,7 @@ export async function GET(req: NextRequest) {
 // POST: Create Purchase Inward (Atomic Transaction & Stock Increment)
 export async function POST(req: NextRequest) {
   try {
-    const authResult = await requireAuth(req);
+    const authResult = await requireAuth(req, { requiredPermission: "purchases" });
     if (authResult.errorResponse) {
       return authResult.errorResponse;
     }
@@ -149,10 +195,8 @@ export async function POST(req: NextRequest) {
       supplier_id,
       referance_no,
       date,
-      grand_subtotal,
       delivery_charge,
       paid_amount,
-      due_amount,
       payment_method,
       transaction_id,
       items, // Array of { product_id, quantity, cost_price, subtotal }
@@ -172,48 +216,120 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const suppId = BigInt(supplier_id);
-    const purchaseCode = generatePurchaseNumber();
-    const purDate = date ? new Date(date) : new Date();
-    const grandSub = parseFloat(String(grand_subtotal || "0"));
-    const delivChg = parseFloat(String(delivery_charge || "0"));
-    const paidNum = parseFloat(String(paid_amount || "0"));
-    const dueNum = parseFloat(String(due_amount || "0"));
+    const suppId = parsePositiveIntId(supplier_id);
+    if (!suppId) {
+      return NextResponse.json(
+        { status: "fail", message: "Invalid supplier ID!" },
+        { status: 400 }
+      );
+    }
 
-    const productIds = items
-      .map((item: any) => item && item.product_id ? Number(item.product_id) : null)
-      .filter((id): id is number => id !== null);
+    if (!Array.isArray(items) || items.length === 0) {
+      return NextResponse.json(
+        { status: "fail", message: "Purchase items list cannot be empty!" },
+        { status: 400 }
+      );
+    }
+
+    const purDate = date ? new Date(date) : new Date();
+    if (isNaN(purDate.getTime())) {
+      return NextResponse.json(
+        { status: "fail", message: "Invalid purchase date!" },
+        { status: 400 }
+      );
+    }
+
+    const delivChg = parseFiniteNonNegative(delivery_charge, 0);
+    if (delivChg === null) {
+      return NextResponse.json(
+        { status: "fail", message: "Delivery charge must be a non-negative finite number" },
+        { status: 400 }
+      );
+    }
+
+    const paidRaw = parseFiniteNonNegative(paid_amount, 0);
+    if (paidRaw === null) {
+      return NextResponse.json(
+        { status: "fail", message: "Paid amount must be a non-negative finite number" },
+        { status: 400 }
+      );
+    }
+
+    const validatedItems: Array<{
+      productId: bigint;
+      quantity: number;
+      costPrice: number;
+      lineTotal: number;
+    }> = [];
+
+    for (const rawItem of items) {
+      if (!rawItem || typeof rawItem !== "object") {
+        return NextResponse.json(
+          { status: "fail", message: "Invalid purchase item payload" },
+          { status: 400 }
+        );
+      }
+      const pId = parsePositiveIntId(rawItem.product_id);
+      const qtyNum = parseFinitePositive(rawItem.quantity);
+      const costNum = parseFiniteNonNegative(rawItem.cost_price, 0);
+      if (!pId || qtyNum === null || costNum === null) {
+        return NextResponse.json(
+          {
+            status: "fail",
+            message: "Each purchase item requires valid product_id, positive quantity, and non-negative cost_price",
+          },
+          { status: 400 }
+        );
+      }
+      const lineTotal = round2(qtyNum * round2(costNum));
+      validatedItems.push({
+        productId: pId,
+        quantity: Math.round((qtyNum + Number.EPSILON) * 1000) / 1000,
+        costPrice: round2(costNum),
+        lineTotal,
+      });
+    }
+
+    const serverGrandSubtotal = round2(
+      validatedItems.reduce((sum, item) => sum + item.lineTotal, 0)
+    );
+    const serverDeliveryCharge = round2(delivChg);
+    const serverTotalBill = round2(serverGrandSubtotal + serverDeliveryCharge);
+    const serverPaidAmount = round2(paidRaw);
+    const serverDueAmount = round2(Math.max(0, serverTotalBill - serverPaidAmount));
+
+    const purchaseCode = generatePurchaseNumber();
+    const sortedProductIds = Array.from(
+      new Set(validatedItems.map((it) => it.productId))
+    ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
     const result = await prisma.$transaction(async (tx) => {
-      // Lock affected product rows in ascending order
-      if (productIds.length > 0) {
-        const sortedIds = Array.from(new Set(productIds)).sort((a, b) => a - b);
-        for (const pid of sortedIds) {
-          await tx.$queryRawUnsafe("SELECT id, quantity FROM products WHERE id = ? FOR UPDATE", BigInt(pid));
-        }
+      // Lock affected product rows and supplier row in ascending order
+      for (const pid of sortedProductIds) {
+        await tx.$queryRawUnsafe("SELECT id, quantity FROM products WHERE id = ? FOR UPDATE", pid);
       }
 
-      // 1. Get supplier to check current balance
-      const supplier = await tx.suppliers.findUnique({
-        where: { id: suppId },
-      });
+      const lockedSupp = await tx.$queryRaw<
+        Array<{ id: bigint; purchase_payable_amount: string | null }>
+      >`SELECT id, purchase_payable_amount FROM suppliers WHERE id = ${suppId} FOR UPDATE`;
+      const supplier = lockedSupp[0];
 
       if (!supplier) {
         throw new Error("Selected supplier does not exist!");
       }
 
-      const prevPayable = parseFloat(supplier.purchase_payable_amount || "0");
-      const totalPayable = prevPayable + dueNum;
+      const prevPayable = parseFloat(supplier.purchase_payable_amount || "0") || 0;
+      const totalPayable = round2(Math.max(0, prevPayable + serverTotalBill - serverPaidAmount));
 
-      // 2. Create Purchase Record
+      // 2. Create Purchase Record using server-recalculated rounded totals
       const newPurchase = await tx.purchases.create({
         data: {
           purchase_id: purchaseCode,
           referance_no: referance_no ? String(referance_no).trim() : null,
-          grand_subtotal: String(grandSub),
-          delivery_charge: delivChg,
-          paid_amount: String(paidNum),
-          due_amount: String(dueNum),
+          grand_subtotal: String(serverGrandSubtotal),
+          delivery_charge: serverDeliveryCharge,
+          paid_amount: String(serverPaidAmount),
+          due_amount: String(serverDueAmount),
           purchase_payable_amount: String(totalPayable),
           date: purDate,
           supplier_id: suppId,
@@ -222,21 +338,14 @@ export async function POST(req: NextRequest) {
       });
 
       // 3. Insert Purchase Order Details & Increment Stock
-      for (const item of items) {
-        if (!item.product_id || !item.quantity) continue;
-
-        const prodId = BigInt(item.product_id);
-        const qtyNum = parseFloat(String(item.quantity || "0"));
-        const costNum = parseFloat(String(item.cost_price || "0"));
-        const lineTotal = costNum * qtyNum;
-
+      for (const item of validatedItems) {
         await tx.purchase_order_details.create({
           data: {
             purchase_id: newPurchase.id,
-            product_id: prodId,
-            quantity: String(qtyNum),
-            cost_price: String(costNum),
-            subtotal: String(lineTotal),
+            product_id: item.productId,
+            quantity: String(item.quantity),
+            cost_price: String(item.costPrice),
+            subtotal: String(item.lineTotal),
             user_id: BigInt(userId),
           },
         });
@@ -244,10 +353,10 @@ export async function POST(req: NextRequest) {
         // Atomic Stock Movement Engine: Add stock and record in stock_movements
         await recordStockMovement(
           {
-            productId: prodId,
+            productId: item.productId,
             movementType: "PURCHASE_INWARD",
-            quantity: qtyNum,
-            unitPrice: costNum,
+            quantity: item.quantity,
+            unitPrice: item.costPrice,
             referenceType: "PURCHASE",
             referenceId: newPurchase.id,
             referenceNo: purchaseCode,
@@ -263,9 +372,9 @@ export async function POST(req: NextRequest) {
       await tx.purchase_payment_details.create({
         data: {
           purchases_id: newPurchase.id,
-          paid_amount: paidNum,
+          paid_amount: serverPaidAmount,
           payment_method: payment_method || "Cash",
-          payment_status: dueNum <= 0 ? "Paid" : paidNum > 0 ? "Partial" : "Due",
+          payment_status: serverDueAmount <= 0 ? "Paid" : serverPaidAmount > 0 ? "Partial" : "Due",
           transaction_id: transaction_id || null,
           purchase_due_collection_date: purDate,
           user_id: BigInt(userId),
@@ -273,7 +382,6 @@ export async function POST(req: NextRequest) {
       });
 
       // 5. Update Supplier Party Ledger & Payable Balance
-      const totalBillAmount = grandSub + delivChg;
       await recordPartyTransaction(
         {
           partyType: "SUPPLIER",
@@ -282,8 +390,8 @@ export async function POST(req: NextRequest) {
           referenceType: "PURCHASE",
           referenceId: newPurchase.id,
           referenceNo: purchaseCode,
-          credit: totalBillAmount,
-          debit: paidNum,
+          credit: serverTotalBill,
+          debit: serverPaidAmount,
           date: purDate,
           note: `Purchase Bill #${purchaseCode}`,
           userId,
@@ -292,14 +400,14 @@ export async function POST(req: NextRequest) {
       );
 
       // 6. Record Financial Outflow if payment made
-      if (paidNum > 0) {
+      if (serverPaidAmount > 0) {
         const financialAccount = await getAccountByPaymentMethod(payment_method, tx);
         if (financialAccount) {
           await recordFinancialTransaction(
             {
               accountId: financialAccount.id,
               transactionType: "OUTFLOW",
-              amount: paidNum,
+              amount: serverPaidAmount,
               referenceType: "PURCHASE_PAYMENT",
               referenceId: newPurchase.id,
               referenceNo: purchaseCode,
@@ -320,10 +428,10 @@ export async function POST(req: NextRequest) {
           entityType: "Purchases",
           entityId: String(newPurchase.id),
           newValues: {
-            description: `Recorded purchase inward "${purchaseCode}" for ৳ ${totalBillAmount.toLocaleString()} (Paid: ৳ ${paidNum}, Due: ৳ ${dueNum.toLocaleString()})`,
+            description: `Recorded purchase inward "${purchaseCode}" for ৳ ${serverTotalBill.toLocaleString()} (Paid: ৳ ${serverPaidAmount}, Due: ৳ ${serverDueAmount.toLocaleString()})`,
             purchase_id: purchaseCode,
-            total: totalBillAmount,
-            paid: paidNum,
+            total: serverTotalBill,
+            paid: serverPaidAmount,
             supplier_id,
           },
         },
@@ -339,10 +447,10 @@ export async function POST(req: NextRequest) {
       id: Number(result.id),
       purchase_id: result.purchase_id,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Purchase Inward Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to record purchase" },
+      { status: "fail", message: getErrorMessage(error, "Failed to record purchase") },
       { status: 500 }
     );
   }

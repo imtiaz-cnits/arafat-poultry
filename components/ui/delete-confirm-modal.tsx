@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useCallback } from "react";
 import { AlertTriangle, Trash2, Loader2, X } from "lucide-react";
 
 export interface DeleteConfirmModalProps {
@@ -43,33 +43,27 @@ export function DeleteConfirmModal({
   const [internalLoading, setInternalLoading] = useState(false);
   const [internalError, setInternalError] = useState<string | null>(null);
 
-  // Sync external error message
-  useEffect(() => {
-    setInternalError(displayError);
-  }, [displayError]);
-
-  // Reset internal state when modal opens
-  useEffect(() => {
-    if (isOpen) {
-      setInternalLoading(false);
-      setInternalError(displayError || null);
-    }
-  }, [isOpen, displayError]);
+  const handleClose = useCallback(() => {
+    setInternalLoading(false);
+    setInternalError(null);
+    onClose();
+  }, [onClose]);
 
   // Handle ESC key press
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && isOpen && !isLoading && !internalLoading) {
-        onClose();
+        handleClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, isLoading, internalLoading, onClose]);
+  }, [isOpen, isLoading, internalLoading, handleClose]);
 
   if (!isOpen) return null;
 
   const busy = displayLoading || internalLoading;
+  const shownError = displayError ?? internalError;
 
   const handleConfirm = async () => {
     if (busy) return;
@@ -77,8 +71,12 @@ export function DeleteConfirmModal({
       setInternalLoading(true);
       setInternalError(null);
       await onConfirm();
-    } catch (err: any) {
-      setInternalError(err?.message || "মুছে ফেলা ব্যর্থ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।");
+    } catch (err: unknown) {
+      setInternalError(
+        err instanceof Error && err.message
+          ? err.message
+          : "মুছে ফেলা ব্যর্থ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।"
+      );
     } finally {
       setInternalLoading(false);
     }
@@ -103,7 +101,7 @@ export function DeleteConfirmModal({
           <button
             type="button"
             disabled={busy}
-            onClick={onClose}
+            onClick={handleClose}
             aria-label="Close"
             className="w-7 h-7 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center transition-all disabled:opacity-50 cursor-pointer"
           >
@@ -136,10 +134,10 @@ export function DeleteConfirmModal({
           </p>
 
           {/* Error Message Alert */}
-          {internalError && (
+          {shownError && (
             <div className="mb-4 p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs font-semibold text-left flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-              <div className="flex-1 leading-snug">{internalError}</div>
+              <div className="flex-1 leading-snug">{shownError}</div>
             </div>
           )}
 
@@ -148,13 +146,13 @@ export function DeleteConfirmModal({
             <button
               type="button"
               disabled={busy}
-              onClick={onClose}
+              onClick={handleClose}
               className="w-full h-10 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all shadow-2xs disabled:opacity-50 cursor-pointer"
             >
               না, বাতিল (Cancel)
             </button>
             <button
-              type="submit"
+              type="button"
               disabled={busy}
               onClick={handleConfirm}
               className="w-full h-10 px-4 rounded-xl bg-gradient-to-r from-red-600 via-rose-700 to-red-700 hover:from-red-700 hover:to-rose-800 text-white text-xs font-bold transition-all shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"

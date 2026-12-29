@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
+import { parseFiniteNonNegative, parsePositiveIntId, round2 } from "@/lib/financial-service";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -11,8 +13,13 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const { id } = await params;
-    const custId = BigInt(id);
+    const custId = parsePositiveIntId(id);
+    if (!custId) {
+      return NextResponse.json({ status: "fail", message: "Invalid customer ID" }, { status: 400 });
+    }
 
     const customer = await prisma.customers.findUnique({
       where: { id: custId },
@@ -212,8 +219,8 @@ export async function GET(
         })),
       },
     });
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }
 
@@ -222,30 +229,55 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "customers" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const { id } = await params;
-    const custId = BigInt(id);
+    const custId = parsePositiveIntId(id);
+    if (!custId) {
+      return NextResponse.json({ status: "fail", message: "Invalid customer ID" }, { status: 400 });
+    }
     const body = await req.json();
 
     const { customer_name, mobile, address_details, email, nid, previous_due_amount } = body;
 
+    if (customer_name !== undefined && (typeof customer_name !== "string" || !customer_name.trim())) {
+      return NextResponse.json({ status: "fail", message: "Customer name must be a non-empty string" }, { status: 400 });
+    }
+    if (mobile !== undefined && (typeof mobile !== "string" || !mobile.trim())) {
+      return NextResponse.json({ status: "fail", message: "Mobile must be a non-empty string" }, { status: 400 });
+    }
+
+    let parsedDueStr: string | undefined;
+    if (previous_due_amount !== undefined && previous_due_amount !== null && previous_due_amount !== "") {
+      const parsedDue = parseFiniteNonNegative(previous_due_amount);
+      if (parsedDue === null) {
+        return NextResponse.json({ status: "fail", message: "Invalid previous_due_amount" }, { status: 400 });
+      }
+      parsedDueStr = String(round2(parsedDue));
+    }
+
     const updated = await prisma.customers.update({
       where: { id: custId },
       data: {
-        customer_name: customer_name !== undefined ? customer_name.trim() : undefined,
-        mobile: mobile !== undefined ? mobile.trim() : undefined,
-        address_details: address_details !== undefined ? address_details.trim() : undefined,
-        email: email !== undefined ? (email ? email.trim() : null) : undefined,
-        nid: nid !== undefined ? (nid ? nid.trim() : null) : undefined,
-        previous_due_amount:
-          previous_due_amount !== undefined ? String(previous_due_amount) : undefined,
+        customer_name: typeof customer_name === "string" ? customer_name.trim() : undefined,
+        mobile: typeof mobile === "string" ? mobile.trim() : undefined,
+        address_details:
+          address_details !== undefined
+            ? typeof address_details === "string" && address_details.trim()
+              ? address_details.trim()
+              : null
+            : undefined,
+        email: email !== undefined ? (typeof email === "string" && email.trim() ? email.trim() : null) : undefined,
+        nid: nid !== undefined ? (typeof nid === "string" && nid.trim() ? nid.trim() : null) : undefined,
+        previous_due_amount: parsedDueStr,
       },
     });
 
     try {
-      const authUser = await getAuthUser(req);
       await recordActivity({
         req,
-        userId: authUser?.id,
+        userId,
         action: "UPDATE",
         module: "Customers",
         entityId: String(updated.id),
@@ -264,8 +296,8 @@ export async function PUT(
       },
     });
 
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }
 
@@ -274,8 +306,17 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req, {
+      requiredRole: ["admin", "manager"],
+      requiredPermission: "customers",
+    });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const { id } = await params;
-    const custId = BigInt(id);
+    const custId = parsePositiveIntId(id);
+    if (!custId) {
+      return NextResponse.json({ status: "fail", message: "Invalid customer ID" }, { status: 400 });
+    }
 
     const existingCust = await prisma.customers.findUnique({
       where: { id: custId },
@@ -331,10 +372,9 @@ export async function DELETE(
     });
 
     try {
-      const authUser = await getAuthUser(req);
       await recordActivity({
         req,
-        userId: authUser?.id,
+        userId,
         action: "DELETE",
         module: "Customers",
         entityId: String(custId),
@@ -346,7 +386,7 @@ export async function DELETE(
       status: "success",
       message: "Customer deleted successfully",
     });
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }

@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { X, Calculator, Check, Boxes, Sparkles, ArrowRight, Layers } from "lucide-react";
+import { useState } from "react";
+import { X, Calculator, Check, Sparkles } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
 import {
   calculateTileCoverage,
@@ -35,30 +35,40 @@ export function TileCalculatorModal({
   product,
   onApply,
 }: TileCalculatorModalProps) {
+  if (!isOpen || !product) return null;
+
+  return (
+    <TileCalculatorModalInner
+      key={`${product.product_id}-${product.quantity}-${product.selling_price}`}
+      onClose={onClose}
+      product={product}
+      onApply={onApply}
+    />
+  );
+}
+
+function TileCalculatorModalInner({
+  onClose,
+  product,
+  onApply,
+}: {
+  onClose: () => void;
+  product: NonNullable<TileCalculatorModalProps["product"]>;
+  onApply: TileCalculatorModalProps["onApply"];
+}) {
+  const sqftPerBox = product.sqft_per_box || 16.0;
+  const pcsPerBox = product.pcs_per_box || 4;
+  const initialBoxes = product.quantity || 1;
+
   const [calcMode, setCalcMode] = useState<"sqft" | "pcs" | "box">("sqft");
   const [selectedBoxMode, setSelectedBoxMode] = useState<"exact" | "full">("exact");
-  const [sqftInput, setSqftInput] = useState<string>("");
-  const [pcsInput, setPcsInput] = useState<string>("");
-  const [boxesInput, setBoxesInput] = useState<string>("1");
-  const [boxPriceInput, setBoxPriceInput] = useState<string>("");
-  const [sqftPriceInput, setSqftPriceInput] = useState<string>("");
-
-  const sqftPerBox = product?.sqft_per_box || 16.0;
-  const pcsPerBox = product?.pcs_per_box || 4;
-
-  useEffect(() => {
-    if (product) {
-      const initialBoxes = product.quantity || 1;
-      setBoxesInput(String(initialBoxes));
-      setSqftInput(String((initialBoxes * sqftPerBox).toFixed(1)));
-      setPcsInput(String(Math.round(initialBoxes * pcsPerBox)));
-      setBoxPriceInput(String(product.selling_price));
-      setSqftPriceInput(String(calculateRatePerSqft(product.selling_price, sqftPerBox)));
-      setSelectedBoxMode("exact");
-    }
-  }, [product, sqftPerBox, pcsPerBox]);
-
-  if (!isOpen || !product) return null;
+  const [sqftInput, setSqftInput] = useState<string>(String((initialBoxes * sqftPerBox).toFixed(1)));
+  const [pcsInput, setPcsInput] = useState<string>(String(Math.round(initialBoxes * pcsPerBox)));
+  const [boxesInput, setBoxesInput] = useState<string>(String(initialBoxes));
+  const [boxPriceInput, setBoxPriceInput] = useState<string>(String(product.selling_price));
+  const [sqftPriceInput, setSqftPriceInput] = useState<string>(
+    String(calculateRatePerSqft(product.selling_price, sqftPerBox))
+  );
 
   // Handle Box Price change
   const handleBoxPriceChange = (val: string) => {

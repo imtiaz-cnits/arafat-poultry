@@ -14,15 +14,18 @@ export const POPULAR_TILE_SIZES: TileSizeOption[] = [];
 export const TILE_GRADES: Array<{ label: string; value: string; badgeColor: string }> = [];
 export const SURFACE_FINISHES: string[] = [];
 
-export function parseTileDimension(_sizeStr: string): { width: number; height: number } | null {
+export function parseTileDimension(...args: unknown[]): { width: number; height: number } | null {
+  void args;
   return null;
 }
 
-export function autoCalculateSqftPerBox(_sizeStr: string, _pcsPerBox: number): number | null {
+export function autoCalculateSqftPerBox(...args: unknown[]): number | null {
+  void args;
   return null;
 }
 
-export function calculateTileCoverage(_sqftNeeded: number, _sqftPerBox: number) {
+export function calculateTileCoverage(...args: unknown[]) {
+  void args;
   return {
     boxesExact: 0,
     recommendedBoxes: 0,
@@ -31,27 +34,31 @@ export function calculateTileCoverage(_sqftNeeded: number, _sqftPerBox: number) 
   };
 }
 
-export function calculateSqftFromBoxes(_boxes: number, _sqftPerBox: number): number {
+export function calculateSqftFromBoxes(...args: unknown[]): number {
+  void args;
   return 0;
 }
 
-export function calculateRatePerSqft(_boxPrice: number, _sqftPerBox: number): number {
+export function calculateRatePerSqft(...args: unknown[]): number {
+  void args;
   return 0;
 }
 
-export function calculateBoxPrice(_ratePerSqft: number, _sqftPerBox: number): number {
+export function calculateBoxPrice(...args: unknown[]): number {
+  void args;
   return 0;
 }
 
-export function getTilePcsPerBox(_pcsPerBox?: number | string | null, _tileSize?: string | null): number {
+export function getTilePcsPerBox(...args: unknown[]): number {
+  void args;
   return 0;
 }
 
 export function parseBoxAndPcs(
   qty: number | string | null | undefined,
-  _pcsPerBox?: number | string | null,
-  _tileSize?: string | null
+  ...unused: unknown[]
 ): { fullBoxes: number; pcs: number; formatted: string } {
+  void unused;
   const numQty = typeof qty === "number" ? qty : parseFloat(String(qty || 0));
   if (isNaN(numQty) || numQty <= 0) {
     return { fullBoxes: 0, pcs: 0, formatted: "0" };
@@ -62,9 +69,9 @@ export function parseBoxAndPcs(
 
 export function formatBoxAndPcs(
   qty: number | string | null | undefined,
-  _pcsPerBox?: number | string | null,
-  _tileSize?: string | null
+  ...unused: unknown[]
 ): string {
+  void unused;
   return parseBoxAndPcs(qty).formatted;
 }
 
@@ -73,7 +80,6 @@ export function formatTileOrItemQty(
   item?: {
     unit?: string | null;
     product_name?: string | null;
-    [key: string]: any;
   } | null
 ): string {
   const numQty = typeof qty === "number" ? qty : parseFloat(String(qty || 0));
@@ -85,7 +91,8 @@ export function formatTileOrItemQty(
   return `${clean} ${unitLabel}`;
 }
 
-export function calculateFromPcs(_pcsCount: number, _pcsPerBox: number, _sqftPerBox: number) {
+export function calculateFromPcs(...args: unknown[]) {
+  void args;
   return {
     totalBoxes: 0,
     fullBoxes: 0,
@@ -99,11 +106,11 @@ export function formatOrderQty(
   details?: Array<{
     quantity?: number | string | null;
     unit?: string | null;
-    [key: string]: any;
   }> | null,
   fallbackQty?: number | string | null,
-  _hasTilesFlag?: boolean
+  ...unused: unknown[]
 ): string {
+  void unused;
   if (!details || details.length === 0) {
     const n = Number(fallbackQty ?? 0);
     return `${Number.isInteger(n) ? n : Number(n.toFixed(2))} আইটেম`;

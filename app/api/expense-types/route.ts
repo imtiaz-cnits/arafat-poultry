@@ -1,13 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
 // GET: All Expense Types (Rule 4.1: id desc)
 export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search")?.trim().toLowerCase();
 
@@ -47,10 +50,10 @@ export async function GET(req: NextRequest) {
       status: "success",
       data: formatted,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Expense Types GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load expense types" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load expense types") },
       { status: 500 }
     );
   }
@@ -59,9 +62,9 @@ export async function GET(req: NextRequest) {
 // POST: Create Expense Type
 export async function POST(req: NextRequest) {
   try {
-    const user = await getAuthUser(req);
-    const fallbackUser = await prisma.users.findFirst({ select: { id: true } });
-    const userId = user?.id || (fallbackUser ? Number(fallbackUser.id) : 1);
+    const authResult = await requireAuth(req, { requiredPermission: "expenses" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
 
     const body = await req.json();
     const { type_name, status } = body;
@@ -102,10 +105,10 @@ export async function POST(req: NextRequest) {
       },
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Expense Type Create Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to create expense type" },
+      { status: "fail", message: getErrorMessage(error, "Failed to create expense type") },
       { status: 500 }
     );
   }

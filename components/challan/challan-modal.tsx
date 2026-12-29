@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   X,
   Truck,
@@ -9,13 +9,29 @@ import {
   AlertCircle,
   Loader2,
   Package,
-  Calendar,
-  MapPin,
-  Phone,
-  User,
 } from "lucide-react";
 import { ChallanPrintReceipt, ChallanPrintData } from "./challan-print-receipt";
 import { formatBoxAndPcs } from "@/lib/tiles-calculator";
+import { getErrorMessage } from "@/lib/error-utils";
+
+interface EligibleTileItem {
+  order_detail_id: number;
+  product_name: string;
+  quantity: number | string;
+  pcs_per_box?: number | null;
+  tile_size?: string | null;
+  grade?: string | null;
+}
+
+interface EligibleInvoiceData {
+  order_no?: string;
+  is_eligible?: boolean;
+  eligibility_reason?: string;
+  has_existing_challan?: boolean;
+  existing_challan?: { id: number; challan_no: string };
+  customer?: { name?: string; mobile?: string; address?: string };
+  tiles_items?: EligibleTileItem[];
+}
 
 interface ChallanModalProps {
   orderId: number;
@@ -24,16 +40,20 @@ interface ChallanModalProps {
   onChallanGenerated?: () => void;
 }
 
-export function ChallanModal({
+export function ChallanModal(props: ChallanModalProps) {
+  if (!props.isOpen || !props.orderId) return null;
+  return <ChallanModalInner key={props.orderId} {...props} />;
+}
+
+function ChallanModalInner({
   orderId,
-  isOpen,
   onClose,
   onChallanGenerated,
 }: ChallanModalProps) {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [invoiceData, setInvoiceData] = useState<any>(null);
+  const [invoiceData, setInvoiceData] = useState<EligibleInvoiceData | null>(null);
 
   // Delivery form fields
   const [deliveryAddress, setDeliveryAddress] = useState("");
@@ -45,38 +65,59 @@ export function ChallanModal({
   // Printable Challan State
   const [printChallanData, setPrintChallanData] = useState<ChallanPrintData | null>(null);
 
-  useEffect(() => {
-    if (isOpen && orderId) {
-      loadInvoiceEligibility();
+  const applyEligibilityResult = useCallback((result: { status?: string; data?: EligibleInvoiceData; message?: string }) => {
+    if (result.status === "success" && result.data) {
+      const data = result.data;
+      setInvoiceData(data);
+      if (data.customer?.address) {
+        setDeliveryAddress(data.customer.address);
+      }
+      const initialQty: Record<number, string | number> = {};
+      data.tiles_items?.forEach((it) => {
+        initialQty[it.order_detail_id] = it.quantity;
+      });
+      setItemQuantities(initialQty);
+    } else {
+      setError(result.message || "Failed to check invoice eligibility");
     }
-  }, [isOpen, orderId]);
+  }, []);
 
-  const loadInvoiceEligibility = async () => {
+  const refreshInvoiceEligibility = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await fetch(`/api/challans/eligible-invoice/${orderId}`);
       const result = await res.json();
-      if (result.status === "success") {
-        setInvoiceData(result.data);
-        if (result.data.customer?.address) {
-          setDeliveryAddress(result.data.customer.address);
-        }
-        // Initialize editable quantities from invoice items
-        const initialQty: Record<number, string | number> = {};
-        result.data.tiles_items?.forEach((it: any) => {
-          initialQty[it.order_detail_id] = it.quantity;
-        });
-        setItemQuantities(initialQty);
-      } else {
-        setError(result.message || "Failed to check invoice eligibility");
-      }
-    } catch (err: any) {
-      setError(err?.message || "Network error checking invoice");
+      applyEligibilityResult(result);
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "Network error checking invoice"));
     } finally {
       setLoading(false);
     }
-  };
+  }, [orderId, applyEligibilityResult]);
+
+  useEffect(() => {
+    let active = true;
+    async function loadInitial() {
+      try {
+        const res = await fetch(`/api/challans/eligible-invoice/${orderId}`);
+        const result = await res.json();
+        if (active) {
+          applyEligibilityResult(result);
+        }
+      } catch (err: unknown) {
+        if (active) {
+          setError(getErrorMessage(err, "Network error checking invoice"));
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void loadInitial();
+    return () => {
+      active = false;
+    };
+  }, [orderId, applyEligibilityResult]);
 
   const handleGenerateChallan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,12 +158,12 @@ export function ChallanModal({
           onChallanGenerated();
         }
         // Refresh eligibility state
-        loadInvoiceEligibility();
+        void refreshInvoiceEligibility();
       } else {
         setError(result.message || "Failed to generate Challan");
       }
-    } catch (err: any) {
-      setError(err?.message || "Error generating Challan");
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "Error generating Challan"));
     } finally {
       setSubmitting(false);
     }
@@ -139,14 +180,12 @@ export function ChallanModal({
       } else {
         setError(data.message || "Failed to load Challan");
       }
-    } catch (err: any) {
-      setError(err?.message || "Error fetching Challan");
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "Error fetching Challan"));
     } finally {
       setLoading(false);
     }
   };
-
-  if (!isOpen) return null;
 
   return (
     <>
@@ -343,7 +382,7 @@ export function ChallanModal({
                     Eligible Tiles Items ({invoiceData?.tiles_items?.length || 0})
                   </label>
                   <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                    {invoiceData?.tiles_items?.map((item: any) => {
+                    {invoiceData?.tiles_items?.map((item: EligibleTileItem) => {
                       const currentQty = itemQuantities[item.order_detail_id] ?? item.quantity;
                       const formattedQty = formatBoxAndPcs(currentQty, item.pcs_per_box, item.tile_size);
                       return (

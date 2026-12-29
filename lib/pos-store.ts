@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { resolveEggTrayCapacityValue } from "@/lib/egg-config";
 
 export interface StockSourceMeta {
   source_type: "EGG" | "CHICKEN" | "FISH" | "FISH_MANUAL";
@@ -26,6 +27,7 @@ export interface CartItem {
   weight_kg?: number;
   weight_gram?: number;
   size_tag?: string;
+  tray_capacity?: number;
   category?: string | null;
   line_discount?: number;
   manual_line_total?: number | null;
@@ -231,7 +233,8 @@ export const usePosStore = create<PosState>((set, get) => ({
             } else if (normUnit.includes("dozen") || normUnit.includes("dorjon") || normUnit.includes("ডজন")) {
               newPrice = Number((base * 12).toFixed(2));
             } else if (normUnit.includes("tray") || normUnit.includes("khacha") || normUnit.includes("খাঁচা")) {
-              newPrice = Number((base * 30).toFixed(2));
+              const trayCap = resolveEggTrayCapacityValue(item.tray_capacity);
+              newPrice = Number((base * trayCap).toFixed(2));
             } else if (normUnit.includes("piece") || normUnit.includes("পিস") || normUnit.includes("pcs")) {
               newPrice = Number(base.toFixed(2));
             }
@@ -328,7 +331,18 @@ export const usePosStore = create<PosState>((set, get) => ({
   setOrderNote: (orderNote) => set({ orderNote }),
 
   getSubTotal: () => {
-    return get().cart.reduce((sum, item) => sum + item.selling_price * item.quantity, 0);
+    const raw = get().cart.reduce((sum, item) => {
+      const hasManual =
+        item.manual_line_total !== undefined &&
+        item.manual_line_total !== null &&
+        Number.isFinite(Number(item.manual_line_total)) &&
+        Number(item.manual_line_total) >= 0;
+      const lineTotal = hasManual
+        ? Number(item.manual_line_total)
+        : Number(item.selling_price || 0) * Number(item.quantity || 0);
+      return sum + lineTotal;
+    }, 0);
+    return Math.round((raw + Number.EPSILON) * 100) / 100;
   },
 
   getCalculatedDiscount: () => {
@@ -338,32 +352,34 @@ export const usePosStore = create<PosState>((set, get) => ({
     let overallDiscount = 0;
     if (discount > 0) {
       if (discountType === "percent") {
-        overallDiscount = (sub * discount) / 100;
+        const cappedPercent = Math.min(100, Math.max(0, discount));
+        overallDiscount = (sub * cappedPercent) / 100;
       } else {
         overallDiscount = discount;
       }
     }
-    return Math.min(sub, lineDiscounts + overallDiscount);
+    const clamped = Math.min(sub, lineDiscounts + overallDiscount);
+    return Math.round((clamped + Number.EPSILON) * 100) / 100;
   },
 
   getGrandTotal: () => {
     const sub = get().getSubTotal();
     const disc = get().getCalculatedDiscount();
     const { deliveryCharge, returnAdjustment } = get();
-    const grand = sub + deliveryCharge - (disc + returnAdjustment);
-    return Math.max(0, grand);
+    const grand = Math.max(0, sub + deliveryCharge - (disc + returnAdjustment));
+    return Math.round((grand + Number.EPSILON) * 100) / 100;
   },
 
   getDueAmount: () => {
     const grand = get().getGrandTotal();
     const { paidAmount } = get();
-    const remaining = grand - paidAmount;
-    return Math.max(0, remaining);
+    const remaining = Math.max(0, grand - paidAmount);
+    return Math.round((remaining + Number.EPSILON) * 100) / 100;
   },
 
   getTotalDueWithPrevious: () => {
     const currentDue = get().getDueAmount();
     const prevDue = get().selectedCustomer?.previous_due_amount || 0;
-    return currentDue + prevDue;
+    return Math.round((currentDue + prevDue + Number.EPSILON) * 100) / 100;
   },
 }));

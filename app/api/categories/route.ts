@@ -1,13 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
 // GET: All Categories (Newest first, Rule 4.1)
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const categories = await prisma.categories.findMany({
       orderBy: { id: "asc" },
     });
@@ -22,9 +25,9 @@ export async function GET() {
       status: "success",
       data: serialized,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load categories" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load categories") },
       { status: 500 }
     );
   }
@@ -33,8 +36,9 @@ export async function GET() {
 // POST: Create Category
 export async function POST(req: NextRequest) {
   try {
-    const user = await getAuthUser(req);
-    const userId = user?.id || 1;
+    const authResult = await requireAuth(req, { requiredPermission: "stock" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
 
     const body = await req.json();
     const { category_name, img_url, status } = body;
@@ -76,9 +80,9 @@ export async function POST(req: NextRequest) {
       },
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to create category" },
+      { status: "fail", message: getErrorMessage(error, "Failed to create category") },
       { status: 500 }
     );
   }

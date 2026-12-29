@@ -1,22 +1,17 @@
 "use client";
 import { PageSkeleton } from "@/components/ui/table-skeleton";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Scale,
-  Calendar,
   Printer,
-  Download,
-  Loader2,
   Coins,
   ArrowDownLeft,
   ArrowUpRight,
   Wallet,
-  TrendingUp,
   Tag,
   Truck,
 } from "lucide-react";
-import { exportReportToPdf } from "@/lib/pdf-export";
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomDatePicker } from "@/components/ui/date-picker";
 
@@ -44,21 +39,6 @@ interface SupplierBreakdown {
 }
 
 export default function IncomeExpensePage() {
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
-
-  async function handleDownloadPdf() {
-    setDownloadingPdf(true);
-    try {
-      await exportReportToPdf(".print-only", {
-        filename: "income-expense-statement-" + new Date().toISOString().slice(0, 10),
-      });
-    } catch (err) {
-      console.error("PDF download failed:", err);
-    } finally {
-      setDownloadingPdf(false);
-    }
-  }
-
   const [summary, setSummary] = useState<StatementSummary | null>(null);
   const [expenses, setExpenses] = useState<ExpenseBreakdown[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierBreakdown[]>([]);
@@ -73,7 +53,7 @@ export default function IncomeExpensePage() {
   const [startDate, setStartDate] = useState(firstDayStr);
   const [endDate, setEndDate] = useState(todayStr);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       setLoading(true);
       const url = `/api/reports/income-expense?start_date=${startDate}&end_date=${endDate}`;
@@ -89,11 +69,17 @@ export default function IncomeExpensePage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [startDate, endDate]);
 
   useEffect(() => {
-    loadData();
-  }, [startDate, endDate]);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadData();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadData]);
 
   const setPreset = (preset: "today" | "month" | "last30") => {
     const tStr = new Date().toISOString().split("T")[0];

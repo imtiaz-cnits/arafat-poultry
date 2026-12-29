@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export async function PUT(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "stock" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const { id } = await params;
     const body = await req.json();
     const { category_name, img_url, status } = body;
@@ -22,10 +26,9 @@ export async function PUT(
     });
 
     try {
-      const authUser = await getAuthUser(req);
       await recordActivity({
         req,
-        userId: authUser?.id,
+        userId,
         action: "UPDATE",
         module: "Categories",
         entityId: String(updated.id),
@@ -43,9 +46,9 @@ export async function PUT(
       },
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to update category" },
+      { status: "fail", message: getErrorMessage(error, "Failed to update category") },
       { status: 500 }
     );
   }
@@ -56,6 +59,12 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req, {
+      requiredRole: ["admin", "manager"],
+      requiredPermission: "stock",
+    });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const { id } = await params;
     const catId = BigInt(id);
 
@@ -83,10 +92,9 @@ export async function DELETE(
     });
 
     try {
-      const authUser = await getAuthUser(req);
       await recordActivity({
         req,
-        userId: authUser?.id,
+        userId,
         action: "DELETE",
         module: "Categories",
         entityId: String(catId),
@@ -98,9 +106,9 @@ export async function DELETE(
       status: "success",
       message: "Category deleted successfully",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to delete category" },
+      { status: "fail", message: getErrorMessage(error, "Failed to delete category") },
       { status: 500 }
     );
   }

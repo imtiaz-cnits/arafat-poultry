@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState, useMemo, useRef } from "react";
+import { useCallback, useEffect, useState, useMemo, useRef } from "react";
+import { useIsMounted } from "@/lib/hooks/use-is-mounted";
+import { getErrorMessage } from "@/lib/error-utils";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
@@ -33,6 +35,11 @@ import {
   DeleteConfirmModal,
 } from "@/components/ui";
 import { SupplierModal, SupplierData } from "@/components/suppliers/supplier-modal";
+import {
+  DEFAULT_EGG_TRAY_CAPACITY,
+  getEggUnitMultiplier,
+  resolveEggTrayCapacityValue,
+} from "@/lib/egg-config";
 
 interface SupplierItem {
   id: number;
@@ -182,10 +189,8 @@ function getUnitBangla(u: string) {
   return "পিস";
 }
 
-function getUnitMultiplier(u: string) {
-  if (u === "hali") return 4;
-  if (u === "khacha") return 30;
-  return 1;
+function getUnitMultiplier(u: string, trayCapacity = DEFAULT_EGG_TRAY_CAPACITY) {
+  return getEggUnitMultiplier(u, trayCapacity);
 }
 
 function formatDdMmYy(dateStr?: string | null): string {
@@ -216,7 +221,7 @@ function CustomMonthPicker({
   placeholder?: string;
   compact?: boolean;
 }) {
-  const [mounted, setMounted] = useState(false);
+  const mounted = useIsMounted();
   const [open, setOpen] = useState(false);
   const currentYear = value ? parseInt(value.split("-")[0], 10) || new Date().getFullYear() : new Date().getFullYear();
   const [viewYear, setViewYear] = useState(currentYear);
@@ -230,14 +235,16 @@ function CustomMonthPicker({
   });
 
   useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  useEffect(() => {
-    if (value) {
-      const y = parseInt(value.split("-")[0], 10);
-      if (!isNaN(y)) setViewYear(y);
-    }
+    if (!value) return;
+    const y = parseInt(value.split("-")[0], 10);
+    if (isNaN(y)) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) setViewYear(y);
+    });
+    return () => {
+      active = false;
+    };
   }, [value]);
 
   const updatePos = () => {
@@ -378,6 +385,8 @@ export default function FeedEggExchangePage() {
   const [settlements, setSettlements] = useState<SettlementRow[]>([]);
   const [availableEggPieces, setAvailableEggPieces] = useState<number>(0);
   const [defaultEggPieceRate, setDefaultEggPieceRate] = useState<number>(12);
+  const [trayCapacity, setTrayCapacity] = useState<number>(DEFAULT_EGG_TRAY_CAPACITY);
+  const submitInFlightRef = useRef(false);
 
   // Daily Egg Exchange Add / Edit Modal State
   const [isDeliveryModalOpen, setIsDeliveryModalOpen] = useState(false);
@@ -426,7 +435,7 @@ export default function FeedEggExchangePage() {
   const [deleteContractTarget, setDeleteContractTarget] = useState<FeedContract | null>(null);
   const [deletingContract, setDeletingContract] = useState(false);
 
-  const loadData = async (suppId = selectedSupplierId, month = selectedMonth) => {
+  const loadData = useCallback(async (suppId: string, month: string) => {
     try {
       setLoading(true);
       const q = new URLSearchParams();
@@ -444,24 +453,32 @@ export default function FeedEggExchangePage() {
         setSettlements(json.data.settlements || []);
         setAvailableEggPieces(Number(json.data.unified_egg_stock?.total_pieces || 0));
         setDefaultEggPieceRate(Number(json.data.unified_egg_stock?.sell_price || 12));
+        setTrayCapacity(resolveEggTrayCapacityValue(json.data.unified_egg_stock?.tray_capacity));
       } else {
         toast.error(json.message || "ডাটা লোড করতে ব্যর্থ হয়েছে", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
       setLoading(false);
     }
-  };
+  }, [toast]);
 
   useEffect(() => {
-    loadData(selectedSupplierId, selectedMonth);
-    setPage(1);
-  }, [selectedSupplierId, selectedMonth]);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      setPage(1);
+      void loadData(selectedSupplierId, selectedMonth);
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedSupplierId, selectedMonth, loadData]);
 
   const handleUnitChangeInModal = (nextUnit: "piece" | "hali" | "khacha") => {
     setDeliveryUnit(nextUnit);
-    const mult = getUnitMultiplier(nextUnit);
+    const mult = getUnitMultiplier(nextUnit, trayCapacity);
     setDeliveryRate(String(Number((defaultEggPieceRate * mult).toFixed(2))));
   };
 
@@ -476,7 +493,7 @@ export default function FeedEggExchangePage() {
     setDeliverySupplierId(defSupp);
     setDeliveryUnit("khacha");
     setDeliveryQty("10");
-    setDeliveryRate(String(Number((defaultEggPieceRate * 30).toFixed(2))));
+    setDeliveryRate(String(Number((defaultEggPieceRate * trayCapacity).toFixed(2))));
     const today = new Date().toISOString().split("T")[0];
     setDeliveryDate(today);
     setDeliveryMonth(selectedMonth || today.slice(0, 7));
@@ -504,8 +521,8 @@ export default function FeedEggExchangePage() {
 
   const previewPieces = useMemo(() => {
     const q = parseFloat(deliveryQty || "0") || 0;
-    return Math.round(q * getUnitMultiplier(deliveryUnit));
-  }, [deliveryQty, deliveryUnit]);
+    return Math.round(q * getUnitMultiplier(deliveryUnit, trayCapacity));
+  }, [deliveryQty, deliveryUnit, trayCapacity]);
 
   const previewTotalTaka = useMemo(() => {
     const q = parseFloat(deliveryQty || "0") || 0;
@@ -524,6 +541,8 @@ export default function FeedEggExchangePage() {
       return;
     }
 
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setSavingDelivery(true);
       const isEdit = Boolean(editingDelivery);
@@ -554,9 +573,10 @@ export default function FeedEggExchangePage() {
       } else {
         toast.error(json.message || "সংরক্ষণ করা যায়নি", "ব্যর্থ");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setSavingDelivery(false);
     }
   };
@@ -578,6 +598,8 @@ export default function FeedEggExchangePage() {
       return;
     }
 
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setSavingSettle(true);
       const res = await fetch("/api/feed-egg-exchange", {
@@ -601,15 +623,17 @@ export default function FeedEggExchangePage() {
       } else {
         toast.error(json.message || "সংরক্ষণ করা যায়নি", "ব্যর্থ");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setSavingSettle(false);
     }
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setDeleting(true);
       const res = await fetch(`/api/feed-egg-exchange?id=${deleteTarget.id}`, {
@@ -623,9 +647,10 @@ export default function FeedEggExchangePage() {
       } else {
         toast.error(json.message || "বাতিল করা যায়নি", "ব্যর্থ");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setDeleting(false);
     }
   };
@@ -678,6 +703,8 @@ export default function FeedEggExchangePage() {
       return;
     }
 
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setSavingContract(true);
       const res = await fetch("/api/feed/stock-in", {
@@ -705,9 +732,10 @@ export default function FeedEggExchangePage() {
       } else {
         toast.error(json.message || "হালনাগাদ করা যায়নি", "ব্যর্থ");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setSavingContract(false);
     }
   };
@@ -724,7 +752,8 @@ export default function FeedEggExchangePage() {
   };
 
   const handleConfirmDeleteContract = async () => {
-    if (!deleteContractTarget) return;
+    if (!deleteContractTarget || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setDeletingContract(true);
       const res = await fetch(`/api/feed/stock-in?id=${deleteContractTarget.id}`, {
@@ -738,9 +767,10 @@ export default function FeedEggExchangePage() {
       } else {
         toast.error(json.message || "মুছে ফেলা যায়নি", "সতর্কতা");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setDeletingContract(false);
     }
   };
@@ -818,8 +848,8 @@ export default function FeedEggExchangePage() {
       {visibleExcessBanners.length > 0 && (
         <div className="space-y-2.5">
           {visibleExcessBanners.map((ex) => {
-            const exTrays = Math.floor(ex.available_excess_eggs / 30);
-            const exRem = ex.available_excess_eggs % 30;
+            const exTrays = Math.floor(ex.available_excess_eggs / trayCapacity);
+            const exRem = ex.available_excess_eggs % trayCapacity;
             return (
               <div
                 key={ex.supplier_id}
@@ -913,7 +943,7 @@ export default function FeedEggExchangePage() {
           </div>
           <div className="text-[11px] text-slate-400 mt-0.5">
             {(overview?.month_egg_pieces || 0).toLocaleString("en-US")} পিস (
-            {Math.floor((overview?.month_egg_pieces || 0) / 30)} খাঁচা)
+            {Math.floor((overview?.month_egg_pieces || 0) / trayCapacity)} খাঁচা)
           </div>
         </div>
 
@@ -1163,29 +1193,45 @@ export default function FeedEggExchangePage() {
                     ))
                   )}
                 </tbody>
-                {filteredDeliveries.length > 0 && (
-                  <tfoot className="bg-emerald-50/70 dark:bg-emerald-950/40 border-t-2 border-[#166534] font-bold text-xs">
-                    <tr>
-                      <td colSpan={3} className="p-[10px] text-right text-slate-700 dark:text-slate-200">
-                        মোট ডিম বিনিময়:
-                      </td>
-                      <td className="p-[10px] text-center font-black text-slate-900 dark:text-white">
-                        {filteredDeliveries.reduce((s, d) => s + d.pieces, 0).toLocaleString("en-US")} পিস
-                      </td>
-                      <td className="p-[10px]" />
-                      <td className="p-[10px] text-right font-black text-sky-700 dark:text-sky-400">
-                        {formatBdCurrency(filteredDeliveries.reduce((s, d) => s + d.today_paid, 0))}
-                      </td>
-                      <td className="p-[10px] text-right font-black text-[#166534] dark:text-emerald-400">
-                        {formatBdCurrency(overview?.total_egg_value || 0)}
-                      </td>
-                      <td className="p-[10px] text-right font-black text-rose-600 dark:text-rose-400">
-                        {formatBdCurrency(overview?.net_remaining_due || 0)}
-                      </td>
-                      <td colSpan={2} />
-                    </tr>
-                  </tfoot>
-                )}
+                {filteredDeliveries.length > 0 && (() => {
+                  const filteredEggPaidTotal = filteredDeliveries.reduce((s, d) => s + d.today_paid, 0);
+                  const latestPerSupplier = Array.from(
+                    filteredDeliveries
+                      .reduce((map, d) => {
+                        if (!map.has(d.supplier_id)) map.set(d.supplier_id, d);
+                        return map;
+                      }, new Map<number, DailyDelivery>())
+                      .values()
+                  );
+                  const filteredRemainingDueTotal = latestPerSupplier.reduce(
+                    (s, d) => s + Math.max(0, d.remaining_due),
+                    0
+                  );
+
+                  return (
+                    <tfoot className="bg-emerald-50/70 dark:bg-emerald-950/40 border-t-2 border-[#166534] font-bold text-xs">
+                      <tr>
+                        <td colSpan={3} className="p-[10px] text-right text-slate-700 dark:text-slate-200">
+                          মোট ডিম বিনিময়:
+                        </td>
+                        <td className="p-[10px] text-center font-black text-slate-900 dark:text-white">
+                          {filteredDeliveries.reduce((s, d) => s + d.pieces, 0).toLocaleString("en-US")} পিস
+                        </td>
+                        <td className="p-[10px]" />
+                        <td className="p-[10px] text-right font-black text-sky-700 dark:text-sky-400">
+                          {formatBdCurrency(filteredEggPaidTotal)}
+                        </td>
+                        <td className="p-[10px] text-right font-black text-[#166534] dark:text-emerald-400">
+                          {formatBdCurrency(filteredEggPaidTotal)}
+                        </td>
+                        <td className="p-[10px] text-right font-black text-rose-600 dark:text-rose-400">
+                          {formatBdCurrency(filteredRemainingDueTotal)}
+                        </td>
+                        <td colSpan={2} />
+                      </tr>
+                    </tfoot>
+                  );
+                })()}
               </table>
             </div>
             <Pagination
@@ -1437,7 +1483,7 @@ export default function FeedEggExchangePage() {
                       options={[
                         { value: "piece", label: "পিস (১)" },
                         { value: "hali", label: "হালি (৪ পিস)" },
-                        { value: "khacha", label: "খাঁচা (৩০ পিস)" },
+                        { value: "khacha", label: `খাঁচা (${trayCapacity} পিস)` },
                       ]}
                       value={deliveryUnit}
                       onChange={(v) => handleUnitChangeInModal(v as "piece" | "hali" | "khacha")}

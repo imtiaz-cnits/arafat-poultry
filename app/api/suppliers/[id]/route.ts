@@ -1,9 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
+import { parseFiniteNonNegative, parsePositiveIntId, round2 } from "@/lib/financial-service";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
+
+function formatSupplierProductCode(rawCode: unknown): string {
+  if (rawCode === null || rawCode === undefined) return "";
+  if (Array.isArray(rawCode)) return rawCode.map((c) => String(c ?? "").trim()).filter(Boolean).join(", ");
+  if (typeof rawCode === "string") {
+    const trimmed = rawCode.trim();
+    if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+      try {
+        return formatSupplierProductCode(JSON.parse(trimmed));
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
+  }
+  return String(rawCode);
+}
 
 // GET: Single Supplier with Purchases
 export async function GET(
@@ -11,8 +30,13 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const { id } = await params;
-    const supplierId = BigInt(id);
+    const supplierId = parsePositiveIntId(id);
+    if (!supplierId) {
+      return NextResponse.json({ status: "fail", message: "Invalid supplier ID" }, { status: 400 });
+    }
 
     const supplier = await prisma.suppliers.findUnique({
       where: { id: supplierId },
@@ -179,7 +203,7 @@ export async function GET(
           purchase_id: Number(pr.purchase_id),
           product_id: Number(pr.product_id),
           product_name: pr.products?.product_name || "N/A",
-          product_code: pr.products?.product_code,
+          product_code: formatSupplierProductCode(pr.products?.product_code),
           amount: Number(pr.amount || 0),
           quantity: pr.quantity,
           date: pr.date,
@@ -200,8 +224,8 @@ export async function GET(
         })),
       },
     });
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }
 
@@ -211,31 +235,58 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "suppliers" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const { id } = await params;
-    const supplierId = BigInt(id);
+    const supplierId = parsePositiveIntId(id);
+    if (!supplierId) {
+      return NextResponse.json({ status: "fail", message: "Invalid supplier ID" }, { status: 400 });
+    }
     const body = await req.json();
 
     const { name, company, mobile, address, email, purchase_payable_amount, status } = body;
 
+    if (name !== undefined && (typeof name !== "string" || !name.trim())) {
+      return NextResponse.json({ status: "fail", message: "Supplier name must be non-empty" }, { status: 400 });
+    }
+    if (company !== undefined && (typeof company !== "string" || !company.trim())) {
+      return NextResponse.json({ status: "fail", message: "Company must be non-empty" }, { status: 400 });
+    }
+    if (mobile !== undefined && (typeof mobile !== "string" || !mobile.trim())) {
+      return NextResponse.json({ status: "fail", message: "Mobile must be non-empty" }, { status: 400 });
+    }
+
+    let parsedPayableStr: string | undefined;
+    if (
+      purchase_payable_amount !== undefined &&
+      purchase_payable_amount !== null &&
+      purchase_payable_amount !== ""
+    ) {
+      const parsedPayable = parseFiniteNonNegative(purchase_payable_amount);
+      if (parsedPayable === null) {
+        return NextResponse.json({ status: "fail", message: "Invalid purchase_payable_amount" }, { status: 400 });
+      }
+      parsedPayableStr = String(round2(parsedPayable));
+    }
+
     const updated = await prisma.suppliers.update({
       where: { id: supplierId },
       data: {
-        name: name !== undefined ? name.trim() : undefined,
-        company: company !== undefined ? company.trim() : undefined,
-        mobile: mobile !== undefined ? mobile.trim() : undefined,
-        address: address !== undefined ? address.trim() : undefined,
-        email: email !== undefined ? (email ? email.trim() : null) : undefined,
-        purchase_payable_amount:
-          purchase_payable_amount !== undefined ? String(purchase_payable_amount) : undefined,
+        name: typeof name === "string" ? name.trim() : undefined,
+        company: typeof company === "string" ? company.trim() : undefined,
+        mobile: typeof mobile === "string" ? mobile.trim() : undefined,
+        address: address !== undefined ? (typeof address === "string" ? address.trim() : "") : undefined,
+        email: email !== undefined ? (typeof email === "string" && email.trim() ? email.trim() : null) : undefined,
+        purchase_payable_amount: parsedPayableStr,
         status: status !== undefined ? status : undefined,
       },
     });
 
     try {
-      const authUser = await getAuthUser(req);
       await recordActivity({
         req,
-        userId: authUser?.id,
+        userId,
         action: "UPDATE",
         module: "Suppliers",
         entityId: String(updated.id),
@@ -254,8 +305,8 @@ export async function PUT(
       },
     });
 
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }
 
@@ -265,8 +316,17 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req, {
+      requiredRole: ["admin", "manager"],
+      requiredPermission: "suppliers",
+    });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const { id } = await params;
-    const supplierId = BigInt(id);
+    const supplierId = parsePositiveIntId(id);
+    if (!supplierId) {
+      return NextResponse.json({ status: "fail", message: "Invalid supplier ID" }, { status: 400 });
+    }
 
     const existingSupp = await prisma.suppliers.findUnique({
       where: { id: supplierId },
@@ -334,10 +394,9 @@ export async function DELETE(
     });
 
     try {
-      const authUser = await getAuthUser(req);
       await recordActivity({
         req,
-        userId: authUser?.id,
+        userId,
         action: "DELETE",
         module: "Suppliers",
         entityId: String(supplierId),
@@ -349,7 +408,7 @@ export async function DELETE(
       status: "success",
       message: "Supplier deleted successfully",
     });
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }

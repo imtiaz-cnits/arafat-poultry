@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthUser, hashPassword } from "@/lib/auth";
-import { isAdminRole, isSuperAdminRole, isDevUser, DEV_EMAILS } from "@/lib/roles";
+import { requireAuth, hashPassword } from "@/lib/auth";
+import { isSuperAdminRole, isDevUser, isValidSystemRole, DEV_EMAILS } from "@/lib/roles";
 import { recordActivity } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
@@ -9,8 +9,10 @@ export const dynamic = "force-dynamic";
 // GET: All Users (Ordered descending by ID as per PROJECT_RULES)
 export async function GET(req: NextRequest) {
   try {
-    const authUser = await getAuthUser(req);
-    if (!authUser || (!isDevUser(authUser.email) && !isSuperAdminRole(authUser.role))) {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const authUser = authResult.user;
+    if (!isDevUser(authUser.email) && !isSuperAdminRole(authUser.role)) {
       return NextResponse.json({ status: "fail", message: "অননুমোদিত: ইউজার তালিকা শুধুমাত্র সুপার অ্যাডমিন দেখতে পারবেন" }, { status: 403 });
     }
 
@@ -30,11 +32,21 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    const serializedUsers = users.filter((u) => !isDevUser(u.email)).map((u) => ({
-      ...u,
-      id: Number(u.id),
-      permissions: u.permissions ? JSON.parse(u.permissions) : null,
-    }));
+    const serializedUsers = users.filter((u) => !isDevUser(u.email)).map((u) => {
+      let parsedPermissions: Record<string, boolean> | null = null;
+      if (u.permissions) {
+        try {
+          parsedPermissions = JSON.parse(u.permissions);
+        } catch {
+          parsedPermissions = null;
+        }
+      }
+      return {
+        ...u,
+        id: Number(u.id),
+        permissions: parsedPermissions,
+      };
+    });
 
     return NextResponse.json({
       status: "success",
@@ -51,24 +63,33 @@ export async function GET(req: NextRequest) {
 // POST: Create User by Admin
 export async function POST(req: NextRequest) {
   try {
-    const authUser = await getAuthUser(req);
-    if (!authUser || (!isDevUser(authUser.email) && !isSuperAdminRole(authUser.role))) {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const authUser = authResult.user;
+    if (!isDevUser(authUser.email) && !isSuperAdminRole(authUser.role)) {
       return NextResponse.json({ status: "fail", message: "অননুমোদিত: নতুন ইউজার শুধুমাত্র সুপার অ্যাডমিন তৈরি করতে পারবেন" }, { status: 403 });
     }
 
     const body = await req.json();
     const { name, email, mobile, password, role, status, permissions, img_url } = body;
 
-    if (!name || !mobile || !password || !role) {
+    if (!name || !mobile || typeof password !== "string" || !password.trim() || !role) {
       return NextResponse.json(
         { status: "fail", message: "Name, mobile, password, and role are required" },
         { status: 400 }
       );
     }
 
-    if (role === "super_admin") {
+    const normalizedRole = String(role).trim().toLowerCase();
+    if (normalizedRole === "super_admin") {
       return NextResponse.json(
         { status: "fail", message: "সুপার অ্যাডমিন পদবী শুধুমাত্র dev@arafatpoultry.com এর জন্য সংরক্ষিত" },
+        { status: 400 }
+      );
+    }
+    if (!isValidSystemRole(normalizedRole)) {
+      return NextResponse.json(
+        { status: "fail", message: `Invalid role "${normalizedRole}"` },
         { status: 400 }
       );
     }

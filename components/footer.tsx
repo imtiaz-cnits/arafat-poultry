@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { usePathname } from "next/navigation";
+
+const emptySubscribe = () => () => {};
 
 export function Footer() {
   const pathname = usePathname();
-  const [year, setYear] = useState<number>(2026);
-
-  useEffect(() => {
-    setYear(new Date().getFullYear());
-  }, []);
+  const year = useSyncExternalStore(
+    emptySubscribe,
+    () => new Date().getFullYear(),
+    () => 2026
+  );
 
   // Strict Rule: Sales Portal screen fills 100vh without bottom copyright footer; all other pages show footer.
   if (

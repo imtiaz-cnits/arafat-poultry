@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Clock, Loader2, RotateCcw, CheckCircle2, X, Scale } from "lucide-react";
 import { useToast } from "@/components/ui";
+import { getErrorMessage } from "@/lib/error-utils";
 
 interface StageAgeDropdownProps {
   domain: "POULTRY" | "FISH";
@@ -74,58 +75,63 @@ export function StageAgeDropdown({
   const stage2Label = isPoultry ? "মাঝারি মুরগি" : "মাঝারি মাছ";
   const stage3Label = isPoultry ? "বড় মুরগি" : "বড় মাছ";
 
-  const applyConfigToState = (cfg: {
-    stage1MaxDays: number;
-    stage2MaxDays: number;
-    stage1WeightG?: number;
-    stage2WeightG?: number;
-    stage3WeightG?: number;
-  }) => {
-    const s1 = Number(cfg.stage1MaxDays ?? 44);
-    const s2 = Number(cfg.stage2MaxDays ?? 119);
-    const gw1 = Number(cfg.stage1WeightG ?? defaultW1);
-    const gw2 = Number(cfg.stage2WeightG ?? defaultW2);
-    const gw3 = Number(cfg.stage3WeightG ?? defaultW3);
+  const applyConfigToState = useCallback(
+    (cfg: {
+      stage1MaxDays: number;
+      stage2MaxDays: number;
+      stage1WeightG?: number;
+      stage2WeightG?: number;
+      stage3WeightG?: number;
+    }) => {
+      const s1 = Number(cfg.stage1MaxDays ?? 44);
+      const s2 = Number(cfg.stage2MaxDays ?? 119);
+      const gw1 = Number(cfg.stage1WeightG ?? defaultW1);
+      const gw2 = Number(cfg.stage2WeightG ?? defaultW2);
+      const gw3 = Number(cfg.stage3WeightG ?? defaultW3);
 
-    setStage1Max(s1);
-    setStage2Max(s2);
-    setSavedW1(gw1);
-    setSavedW2(gw2);
-    setSavedW3(gw3);
+      setStage1Max(s1);
+      setStage2Max(s2);
+      setSavedW1(gw1);
+      setSavedW2(gw2);
+      setSavedW3(gw3);
 
-    setDraft1(String(s1));
-    setDraft2(String(s2));
-    setDraft3Min(String(s2 + 1));
+      setDraft1(String(s1));
+      setDraft2(String(s2));
+      setDraft3Min(String(s2 + 1));
 
-    const d1 = splitGramsToDisplay(gw1);
-    const d2 = splitGramsToDisplay(gw2);
-    const d3 = splitGramsToDisplay(gw3);
-    setW1Val(d1.val);
-    setW1Unit(d1.unit);
-    setW2Val(d2.val);
-    setW2Unit(d2.unit);
-    setW3Val(d3.val);
-    setW3Unit(d3.unit);
-  };
-
-  const loadConfig = async () => {
-    try {
-      setLoading(true);
-      const res = await fetch(`/api/settings/stage-ages?type=${domain}`, { cache: "no-store" });
-      const json = await res.json();
-      if (json.status === "success" && json.data) {
-        applyConfigToState(json.data);
-      }
-    } catch {
-      // keep defaults
-    } finally {
-      setLoading(false);
-    }
-  };
+      const d1 = splitGramsToDisplay(gw1);
+      const d2 = splitGramsToDisplay(gw2);
+      const d3 = splitGramsToDisplay(gw3);
+      setW1Val(d1.val);
+      setW1Unit(d1.unit);
+      setW2Val(d2.val);
+      setW2Unit(d2.unit);
+      setW3Val(d3.val);
+      setW3Unit(d3.unit);
+    },
+    [defaultW1, defaultW2, defaultW3]
+  );
 
   useEffect(() => {
-    loadConfig();
-  }, [domain]);
+    let active = true;
+    async function loadConfig() {
+      try {
+        const res = await fetch(`/api/settings/stage-ages?type=${domain}`, { cache: "no-store" });
+        const json = await res.json();
+        if (active && json.status === "success" && json.data) {
+          applyConfigToState(json.data);
+        }
+      } catch {
+        // keep defaults
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void loadConfig();
+    return () => {
+      active = false;
+    };
+  }, [domain, applyConfigToState]);
 
   const updatePosition = () => {
     const btn = triggerRef.current;
@@ -280,8 +286,8 @@ export function StageAgeDropdown({
       } else {
         toast.error(json.message || "সংরক্ষণ করা যায়নি", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
       setSaving(false);
     }
@@ -304,8 +310,8 @@ export function StageAgeDropdown({
       } else {
         toast.error(json.message || "রিসেট করা যায়নি", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
       setSaving(false);
     }

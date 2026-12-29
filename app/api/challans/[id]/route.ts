@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { requireAuth } from "@/lib/auth";
+import { parsePositiveIntId } from "@/lib/financial-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -9,12 +12,16 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = await params;
-    if (!id) {
-      return NextResponse.json({ status: "fail", message: "Challan ID required" }, { status: 400 });
+    const authResult = await requireAuth(req, { requiredPermission: "memo" });
+    if (authResult.errorResponse) {
+      return authResult.errorResponse;
     }
 
-    const challanId = BigInt(id);
+    const { id } = await params;
+    const challanId = parsePositiveIntId(id);
+    if (!challanId) {
+      return NextResponse.json({ status: "fail", message: "Invalid Challan ID" }, { status: 400 });
+    }
 
     const challan = await prisma.challans.findUnique({
       where: { id: challanId },
@@ -106,10 +113,10 @@ export async function GET(
       status: "success",
       data: formatted,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Challan Detail Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load challan detail" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load challan detail") },
       { status: 500 }
     );
   }

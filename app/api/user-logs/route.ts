@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
-import { isAdminRole, isSuperAdminRole } from "@/lib/roles";
+import { requireAuth } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -52,14 +53,15 @@ export const STANDARD_MODULES = [
 // GET: Fetch User Activity Logs
 export async function GET(req: NextRequest) {
   try {
-    const authUser = await getAuthUser(req);
-    if (!authUser || !isAdminRole(authUser.role)) {
+    const authResult = await requireAuth(req, { requiredRole: "admin" });
+    if (authResult.errorResponse) {
+      return authResult.errorResponse;
+    }
+    const requesterRole = String(authResult.user.role || "").trim().toLowerCase();
+    const requesterPerms = (authResult.user.permissions || {}) as Record<string, boolean>;
+    if (requesterRole !== "super_admin" && requesterPerms.settings_logs === false) {
       return NextResponse.json(
-        {
-          status: "fail",
-          message:
-            "অননুমোদিত: শুধুমাত্র অ্যাডমিন এবং সুপার অ্যাডমিন হিস্ট্রি লগ দেখতে পারবেন",
-        },
+        { status: "fail", message: "Forbidden: Missing settings_logs permission" },
         { status: 403 }
       );
     }
@@ -72,7 +74,7 @@ export async function GET(req: NextRequest) {
     const action = searchParams.get("action")?.trim() || "";
     const moduleName = searchParams.get("module")?.trim() || "";
 
-    const where: any = {};
+    const where: Prisma.audit_logsWhereInput = {};
 
     if (userId && userId !== "all") {
       try {
@@ -220,10 +222,10 @@ export async function GET(req: NextRequest) {
         },
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Failed to load user logs:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load audit logs" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load audit logs") },
       { status: 500 }
     );
   }
@@ -232,17 +234,11 @@ export async function GET(req: NextRequest) {
 // DELETE: Clear All Logs (Super Admin Only)
 export async function DELETE(req: NextRequest) {
   try {
-    const authUser = await getAuthUser(req);
-    if (!authUser || !isSuperAdminRole(authUser.role)) {
-      return NextResponse.json(
-        {
-          status: "fail",
-          message:
-            "অননুমোদিত: শুধুমাত্র সুপার অ্যাডমিন সকল হিস্ট্রি লগ মুছে ফেলতে পারবেন",
-        },
-        { status: 403 }
-      );
+    const authResult = await requireAuth(req, { requiredRole: "super_admin" });
+    if (authResult.errorResponse) {
+      return authResult.errorResponse;
     }
+    const authUser = authResult.user;
 
     const countBefore = await prisma.audit_logs.count();
     await prisma.audit_logs.deleteMany({});
@@ -260,10 +256,10 @@ export async function DELETE(req: NextRequest) {
       status: "success",
       message: "সকল হিস্ট্রি লগ সফলভাবে মুছে ফেলা হয়েছে",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Failed to clear logs:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to clear logs" },
+      { status: "fail", message: getErrorMessage(error, "Failed to clear logs") },
       { status: 500 }
     );
   }

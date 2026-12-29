@@ -1,8 +1,12 @@
 import { PrismaClient } from '@prisma/client';
 
+interface BigIntWithToJSON {
+  toJSON?: () => number | string;
+}
+
 // Polyfill BigInt serialization globally to prevent "Do not know how to serialize a BigInt" in JSON.stringify / NextResponse.json
-if (typeof BigInt !== 'undefined' && !(BigInt.prototype as any).toJSON) {
-  (BigInt.prototype as any).toJSON = function () {
+if (typeof BigInt !== 'undefined' && !(BigInt.prototype as unknown as BigIntWithToJSON).toJSON) {
+  (BigInt.prototype as unknown as BigIntWithToJSON).toJSON = function (this: bigint) {
     const int = Number(this);
     return Number.isSafeInteger(int) ? int : this.toString();
   };

@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { safeFetchJson } from "@/lib/client-fetch";
 import {
   Wallet,
   Plus,
   Search,
   Calendar,
-  Layers,
-  User,
   DollarSign,
   TrendingDown,
   Edit2,
@@ -16,7 +16,6 @@ import {
   X,
   Loader2,
   FileText,
-  Filter,
   Coins,
   Tag,
   Users,
@@ -64,9 +63,12 @@ export default function ExpensesPage() {
   const [staffList, setStaffList] = useState<Staff[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
 
   // Filters
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const submitInFlightRef = useRef(false);
   const [selectedTypeFilter, setSelectedTypeFilter] = useState("all");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -108,49 +110,67 @@ export default function ExpensesPage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const loadData = async () => {
+  const loadStaticData = useCallback(async (signal?: AbortSignal) => {
+    const [typesRes, staffRes, openRes] = await Promise.all([
+      safeFetchJson("/api/expense-types", { signal }),
+      safeFetchJson("/api/staff", { signal }),
+      safeFetchJson(`/api/opening-balance?date=${openingDate}`, { signal }),
+    ]);
+    if (typesRes.aborted || staffRes.aborted || openRes.aborted) return;
+    if (typesRes.ok && typesRes.data?.status === "success") setExpenseTypes(typesRes.data.data);
+    if (staffRes.ok && staffRes.data?.status === "success") setStaffList(staffRes.data.data);
+    if (openRes.ok && openRes.data?.status === "success" && openRes.data.data?.length > 0) {
+      setOpeningBalance(openRes.data.data[0].amount);
+      setOpeningAmount(String(openRes.data.data[0].amount));
+      setOpeningNote(openRes.data.data[0].note || "");
+    }
+  }, [openingDate]);
+
+  const loadExpenses = useCallback(async (signal?: AbortSignal) => {
     try {
       setLoading(true);
-      let url = `/api/expenses?search=${encodeURIComponent(search)}`;
+      let url = `/api/expenses?search=${encodeURIComponent(debouncedSearch)}`;
       if (selectedTypeFilter !== "all") url += `&type_id=${selectedTypeFilter}`;
       if (fromDate) url += `&from_date=${fromDate}`;
       if (toDate) url += `&to_date=${toDate}`;
 
-      const [expRes, typesRes, staffRes, openRes] = await Promise.all([
-        fetch(url),
-        fetch("/api/expense-types"),
-        fetch("/api/staff"),
-        fetch(`/api/opening-balance?date=${openingDate}`),
-      ]);
-
-      const [expData, typesData, staffData, openData] = await Promise.all([
-        expRes.json(),
-        typesRes.json(),
-        staffRes.json(),
-        openRes.json(),
-      ]);
-
-      if (expData.status === "success") {
-        setExpenses(expData.data);
-        setSummary(expData.summary);
+      const expRes = await safeFetchJson(url, { signal });
+      if (expRes.aborted) return;
+      if (expRes.ok && expRes.data?.status === "success") {
+        setExpenses(expRes.data.data);
+        setSummary(expRes.data.summary);
       }
-      if (typesData.status === "success") setExpenseTypes(typesData.data);
-      if (staffData.status === "success") setStaffList(staffData.data);
-      if (openData.status === "success" && openData.data?.length > 0) {
-        setOpeningBalance(openData.data[0].amount);
-        setOpeningAmount(String(openData.data[0].amount));
-        setOpeningNote(openData.data[0].note || "");
-      }
-    } catch (err) {
-      console.error(err);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+        setInitialLoaded(true);
+      }
     }
+  }, [debouncedSearch, selectedTypeFilter, fromDate, toDate]);
+
+  const loadData = async () => {
+    await Promise.all([loadExpenses(), loadStaticData()]);
   };
 
   useEffect(() => {
-    loadData();
-  }, [search, selectedTypeFilter, fromDate, toDate]);
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadStaticData(controller.signal);
+      }
+    });
+    return () => controller.abort();
+  }, [loadStaticData]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadExpenses(controller.signal);
+      }
+    });
+    return () => controller.abort();
+  }, [loadExpenses]);
 
   const handleOpenEdit = (exp: Expense) => {
     setSelectedExpense(exp);
@@ -167,11 +187,13 @@ export default function ExpensesPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!formData.expense_type_id || !formData.expense_amount) {
       setErrorMsg("Please select an expense category and enter amount!");
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       setSaving(true);
       setErrorMsg(null);
@@ -179,7 +201,7 @@ export default function ExpensesPage() {
       const url = selectedExpense ? `/api/expenses/${selectedExpense.id}` : "/api/expenses";
       const method = selectedExpense ? "PUT" : "POST";
 
-      const res = await fetch(url, {
+      const res = await safeFetchJson(url, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -192,8 +214,7 @@ export default function ExpensesPage() {
         }),
       });
 
-      const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         setIsModalOpen(false);
         setSelectedExpense(null);
         setFormData({
@@ -212,11 +233,10 @@ export default function ExpensesPage() {
         setCurrentPage(1);
         loadData();
       } else {
-        setErrorMsg(data.message || "Failed to record expense");
+        setErrorMsg(res.errorMessage || res.data?.message || "Failed to record expense");
       }
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Communication error");
     } finally {
+      submitInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -227,23 +247,22 @@ export default function ExpensesPage() {
   };
 
   const confirmDeleteExpense = async () => {
-    if (!expenseToDelete) return;
+    if (!expenseToDelete || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setIsDeleting(true);
     setDeleteError(null);
     try {
-      const res = await fetch(`/api/expenses/${expenseToDelete.id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (res.ok && data.status === "success") {
+      const res = await safeFetchJson(`/api/expenses/${expenseToDelete.id}`, { method: "DELETE" });
+      if (res.ok && res.data?.status === "success") {
         toast.success("Expense deleted successfully!");
         setExpenseToDelete(null);
         setCurrentPage(1);
         loadData();
       } else {
-        setDeleteError(data.message || "Failed to delete expense record");
+        setDeleteError(res.errorMessage || res.data?.message || "Failed to delete expense record");
       }
-    } catch (err: any) {
-      setDeleteError(err?.message || "Communication error deleting expense");
     } finally {
+      submitInFlightRef.current = false;
       setIsDeleting(false);
     }
   };
@@ -254,9 +273,11 @@ export default function ExpensesPage() {
 
   const handleSaveOpening = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setSavingOpening(true);
-      const res = await fetch("/api/opening-balance", {
+      const res = await safeFetchJson("/api/opening-balance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -265,21 +286,19 @@ export default function ExpensesPage() {
           note: openingNote,
         }),
       });
-      const data = await res.json();
-      if (data.status === "success") {
-        setOpeningBalance(data.data.amount);
+      if (res.ok && res.data?.status === "success") {
+        setOpeningBalance(res.data.data.amount);
         setIsOpeningModalOpen(false);
       } else {
-        toast.error(data.message || "ব্যালেন্স সংরক্ষণ ব্যর্থ হয়েছে");
+        toast.error(res.errorMessage || res.data?.message || "ব্যালেন্স সংরক্ষণ ব্যর্থ হয়েছে");
       }
-    } catch {
-      toast.error("ব্যালেন্স সংরক্ষণে ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setSavingOpening(false);
     }
   };
 
-  if (loading && expenses.length === 0) {
+  if (loading && !initialLoaded) {
 
     return <PageSkeleton />;
 
@@ -509,7 +528,7 @@ export default function ExpensesPage() {
               ) : expenses.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="text-center text-slate-400 font-bold p-[10px]">
-                    No expense records found. Click "+ Add Expense" to record one.
+                    No expense records found. Click &quot;+ Add Expense&quot; to record one.
                   </td>
                 </tr>
               ) : (

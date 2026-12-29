@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useCallback } from "react";
+import React, { createContext, useContext, useState, useCallback, useMemo } from "react";
 import { CheckCircle2, AlertCircle, Info, X } from "lucide-react";
 
 export type ToastType = "success" | "error" | "info";
@@ -46,17 +46,22 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     [removeToast]
   );
 
-  const toast = {
-    success: (message: string, title?: string, duration?: number) =>
-      showToast(message, "success", title, duration),
-    error: (message: string, title?: string, duration?: number) =>
-      showToast(message, "error", title, duration),
-    info: (message: string, title?: string, duration?: number) =>
-      showToast(message, "info", title, duration),
-  };
+  const toast = useMemo(
+    () => ({
+      success: (message: string, title?: string, duration?: number) =>
+        showToast(message, "success", title, duration),
+      error: (message: string, title?: string, duration?: number) =>
+        showToast(message, "error", title, duration),
+      info: (message: string, title?: string, duration?: number) =>
+        showToast(message, "info", title, duration),
+    }),
+    [showToast]
+  );
+
+  const contextValue = useMemo(() => ({ showToast, toast }), [showToast, toast]);
 
   return (
-    <ToastContext.Provider value={{ showToast, toast }}>
+    <ToastContext.Provider value={contextValue}>
       {children}
       {/* Toast Notification Container: Pinned to Bottom-Right */}
       <div className="fixed bottom-5 right-5 z-[9999] flex flex-col-reverse gap-2.5 max-w-sm w-full pointer-events-none p-3 sm:p-0">

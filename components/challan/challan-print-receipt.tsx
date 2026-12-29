@@ -1,6 +1,6 @@
 "use client";
 
-import { Printer, X, Truck, Calendar, User, MapPin } from "lucide-react";
+import { Printer, X, Truck, MapPin } from "lucide-react";
 import Image from "next/image";
 
 interface ChallanItem {

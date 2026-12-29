@@ -1,33 +1,24 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useState, useMemo, useRef } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import { useRouter } from "next/navigation";
 import {
   Egg,
   Plus,
   Search,
-  Calendar,
-  Layers,
-  TrendingUp,
-  AlertCircle,
   X,
   Loader2,
-  CheckCircle2,
   Boxes,
-  Activity,
   HeartCrack,
-  Scale,
   Utensils,
   Home,
-  Users,
-  Eye,
   Trash2,
   Pencil,
   Tag,
   Truck,
   ShoppingCart,
 } from "lucide-react";
-import { formatBdCurrency } from "@/lib/utils";
 import { CustomDatePicker, CustomSelect, useToast, Pagination, PageSkeleton, DeleteConfirmModal } from "@/components/ui";
 import { StageAgeDropdown } from "@/components/stage-age-dropdown";
 
@@ -73,6 +64,7 @@ export default function ChickenManagementPage() {
   const router = useRouter();
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
+  const submitInFlightRef = useRef(false);
   const [flocks, setFlocks] = useState<Flock[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [stockFilter, setStockFilter] = useState<"ALL" | "SELLABLE">("ALL");
@@ -151,10 +143,12 @@ export default function ChickenManagementPage() {
 
   const handleSaveQuickSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!quickSupplierForm.name.trim() || !quickSupplierForm.company.trim() || !quickSupplierForm.mobile.trim()) {
       toast.error("সরবরাহকারীর নাম, কোম্পানি এবং মোবাইল নম্বর আবশ্যক", "সতর্কতা");
       return;
     }
+    submitInFlightRef.current = true;
     try {
       setSavingQuickSupplier(true);
       const res = await fetch("/api/suppliers", {
@@ -188,23 +182,31 @@ export default function ChickenManagementPage() {
       } else {
         toast.error(json.message || "সরবরাহকারী সংরক্ষণ করা যায়নি", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setSavingQuickSupplier(false);
     }
   };
 
   // Load custom sheds and breeds from localStorage
   useEffect(() => {
-    try {
-      const storedSheds = localStorage.getItem("ap_chicken_sheds");
-      if (storedSheds) setCustomSheds(JSON.parse(storedSheds));
-      const storedBreeds = localStorage.getItem("ap_chicken_breeds");
-      if (storedBreeds) setCustomBreeds(JSON.parse(storedBreeds));
-    } catch (e) {
-      // ignore
-    }
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      try {
+        const storedSheds = localStorage.getItem("ap_chicken_sheds");
+        if (storedSheds) setCustomSheds(JSON.parse(storedSheds));
+        const storedBreeds = localStorage.getItem("ap_chicken_breeds");
+        if (storedBreeds) setCustomBreeds(JSON.parse(storedBreeds));
+      } catch {
+        // ignore
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const allSheds = useMemo(() => {
@@ -230,7 +232,7 @@ export default function ChickenManagementPage() {
     setCustomSheds(updated);
     try {
       localStorage.setItem("ap_chicken_sheds", JSON.stringify(updated));
-    } catch (e) {}
+    } catch {}
     setNewFlock((prev) => ({ ...prev, shed_name: trimmed }));
     setNewShedInput("");
     setIsAddShedModalOpen(false);
@@ -248,7 +250,7 @@ export default function ChickenManagementPage() {
     setCustomBreeds(updated);
     try {
       localStorage.setItem("ap_chicken_breeds", JSON.stringify(updated));
-    } catch (e) {}
+    } catch {}
     setNewFlock((prev) => ({ ...prev, breed: trimmed }));
     setNewBreedInput("");
     setIsAddBreedModalOpen(false);
@@ -287,27 +289,7 @@ export default function ChickenManagementPage() {
     setIsAddModalOpen(true);
   };
 
-  const confirmDeleteFlock = async () => {
-    if (!deleteFlock) return;
-    try {
-      setIsDeletingFlock(true);
-      const res = await fetch(`/api/egg/flocks/${deleteFlock.id}`, { method: "DELETE" });
-      const json = await res.json();
-      if (res.ok && json.status === "success") {
-        toast.success(json.message || "শেড সফলভাবে মুছে ফেলা হয়েছে!", "সফল");
-        setDeleteFlock(null);
-        loadData();
-      } else {
-        toast.error(json.message || "মুছে ফেলা যায়নি", "ব্যর্থ");
-      }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
-    } finally {
-      setIsDeletingFlock(false);
-    }
-  };
-
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       setLoading(true);
       const [flocksRes, suppRes] = await Promise.all([
@@ -321,7 +303,12 @@ export default function ChickenManagementPage() {
       ]);
 
       if (flocksJson.status === "success" && Array.isArray(flocksJson.data)) {
-        const normalized = flocksJson.data.map((f: any) => ({
+        type RawFlock = Omit<Flock, "current_birds" | "initial_chicks_count"> & {
+          current_birds?: number | string;
+          current_birds_count?: number | string;
+          initial_chicks_count?: number | string;
+        };
+        const normalized = (flocksJson.data as RawFlock[]).map((f) => ({
           ...f,
           current_birds: Number(f.current_birds ?? f.current_birds_count ?? 0),
           initial_chicks_count: Number(f.initial_chicks_count ?? 0),
@@ -329,19 +316,52 @@ export default function ChickenManagementPage() {
         setFlocks(normalized);
       }
       if (suppJson.status === "success" && Array.isArray(suppJson.data)) {
-        setSuppliers(suppJson.data.map((s: any) => ({ id: Number(s.id), name: s.name })));
+        setSuppliers(
+          (suppJson.data as Array<{ id: number | string; name: string }>).map((s) => ({
+            id: Number(s.id),
+            name: s.name,
+          }))
+        );
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
       toast.error("মুরগির তথ্য লোড করতে ব্যর্থ হয়েছে", "ত্রুটি");
     } finally {
       setLoading(false);
     }
+  }, [toast]);
+
+  const confirmDeleteFlock = async () => {
+    if (!deleteFlock || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
+    try {
+      setIsDeletingFlock(true);
+      const res = await fetch(`/api/egg/flocks/${deleteFlock.id}`, { method: "DELETE" });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.status === "success") {
+        toast.success(json.message || "শেড সফলভাবে মুছে ফেলা হয়েছে!", "সফল");
+        setDeleteFlock(null);
+        loadData();
+      } else {
+        toast.error(json?.message || "মুছে ফেলা যায়নি", "ব্যর্থ");
+      }
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
+    } finally {
+      submitInFlightRef.current = false;
+      setIsDeletingFlock(false);
+    }
   };
 
   useEffect(() => {
-    loadData();
-  }, []);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadData();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadData]);
 
   // Filtered flocks (supports ALL or SELLABLE stock filter)
   const filteredFlocks = useMemo(() => {
@@ -369,6 +389,7 @@ export default function ChickenManagementPage() {
   // Handle Add or Edit Chicks / Flock Submit
   const handleAddFlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!newFlock.shed_name || !newFlock.breed || !newFlock.initial_chicks_count) {
       toast.error("শেডের নাম, জাত এবং বাচ্চার সংখ্যা পূরণ করুন", "ত্রুটি");
       return;
@@ -385,6 +406,7 @@ export default function ChickenManagementPage() {
       .filter(Boolean)
       .join(" | ");
 
+    submitInFlightRef.current = true;
     try {
       setAdding(true);
       const url = editingFlock ? `/api/egg/flocks/${editingFlock.id}` : "/api/egg/flocks";
@@ -406,8 +428,8 @@ export default function ChickenManagementPage() {
         }),
       });
 
-      const json = await res.json();
-      if (json.status === "success") {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.status === "success") {
         toast.success(
           editingFlock
             ? "মুরগির শেড ও ফ্লকের তথ্য সফলভাবে আপডেট হয়েছে!"
@@ -418,11 +440,12 @@ export default function ChickenManagementPage() {
         setEditingFlock(null);
         loadData();
       } else {
-        toast.error(json.message || "সংরক্ষণ করতে ব্যর্থ হয়েছে", "ত্রুটি");
+        toast.error(json?.message || "সংরক্ষণ করতে ব্যর্থ হয়েছে", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setAdding(false);
     }
   };
@@ -430,11 +453,13 @@ export default function ChickenManagementPage() {
   // Handle Mortality Submit
   const handleMortalitySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!selectedFlock || !mortalityCount || Number(mortalityCount) <= 0) {
       toast.error("সঠিক মৃত্যুর সংখ্যা প্রদান করুন", "ত্রুটি");
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       setSavingMortality(true);
       const res = await fetch("/api/egg/flocks/mortality", {
@@ -448,19 +473,20 @@ export default function ChickenManagementPage() {
         }),
       });
 
-      const json = await res.json();
-      if (json.status === "success") {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.status === "success") {
         toast.success("মুরগির মৃত্যুর হিসাব সফলভাবে সংরক্ষিত হয়েছে!", "সফল");
         setIsMortalityModalOpen(false);
         setSelectedFlock(null);
         setMortalityCount("");
         loadData();
       } else {
-        toast.error(json.message || "সংরক্ষণ ব্যর্থ হয়েছে", "ত্রুটি");
+        toast.error(json?.message || "সংরক্ষণ ব্যর্থ হয়েছে", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setSavingMortality(false);
     }
   };
@@ -961,8 +987,11 @@ export default function ChickenManagementPage() {
             filteredFlocks
               .slice((currentPage - 1) * pageSize, (currentPage - 1) * pageSize + pageSize)
               .map((flock) => {
-                const flockDailyFeedKg = Math.round(((flock.current_birds || 0) * 120) / 1000);
-                const isAdult = (flock.age_days || 0) >= 120;
+                const feedRateG = flock.daily_feed_rate_g || 120;
+                const flockDailyFeedKg = Math.round(((flock.current_birds || 0) * feedRateG) / 1000);
+                const totalDays = flock.age_total_days ?? flock.age_days ?? 0;
+                const stage = flock.age_stage || (totalDays >= 120 ? 3 : totalDays >= 45 ? 2 : 1);
+                const mobileStageLabel = stage === 3 ? "বড় মুরগি" : stage === 2 ? "মাঝারি" : "বাচ্চা";
 
                 return (
                   <div
@@ -1039,7 +1068,7 @@ export default function ChickenManagementPage() {
                             {flock.age_display || `${flock.age_days || 0} দিন`}
                           </span>
                           <span className="text-[10px] text-slate-400">
-                            ({isAdult ? "প্রাপ্তবয়স্ক" : "বাচ্চা"})
+                            ({mobileStageLabel})
                           </span>
                         </div>
                       </div>

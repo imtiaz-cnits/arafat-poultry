@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { safeFetchJson } from "@/lib/client-fetch";
 import {
   Tag,
   Plus,
@@ -34,9 +36,12 @@ export default function ExpenseTypesPage() {
   const { toast } = useToast();
   const [types, setTypes] = useState<ExpenseType[]>([]);
   const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const submitInFlightRef = useRef(false);
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -51,27 +56,30 @@ export default function ExpenseTypesPage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const loadExpenseTypes = async () => {
+  const loadExpenseTypes = useCallback(async (signal?: AbortSignal) => {
     try {
       setLoading(true);
-      const url = search
-        ? `/api/expense-types?search=${encodeURIComponent(search)}`
+      const url = debouncedSearch
+        ? `/api/expense-types?search=${encodeURIComponent(debouncedSearch)}`
         : "/api/expense-types";
-      const res = await fetch(url);
-      const data = await res.json();
-      if (data.status === "success") {
-        setTypes(data.data);
+      const res = await safeFetchJson(url, { signal });
+      if (res.aborted) return;
+      if (res.ok && res.data?.status === "success") {
+        setTypes(res.data.data);
       }
-    } catch (err) {
-      console.error("Failed to load expense types", err);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+        setInitialLoaded(true);
+      }
     }
-  };
+  }, [debouncedSearch]);
 
   useEffect(() => {
-    loadExpenseTypes();
-  }, [search]);
+    const controller = new AbortController();
+    loadExpenseTypes(controller.signal);
+    return () => controller.abort();
+  }, [loadExpenseTypes]);
 
   const handleOpenAdd = () => {
     setSelectedType(null);
@@ -91,11 +99,13 @@ export default function ExpenseTypesPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!typeName.trim()) {
       setErrorMsg("Please enter an expense category name!");
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       setSaving(true);
       setErrorMsg(null);
@@ -105,7 +115,7 @@ export default function ExpenseTypesPage() {
         : "/api/expense-types";
       const method = selectedType ? "PUT" : "POST";
 
-      const res = await fetch(url, {
+      const res = await safeFetchJson(url, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -114,8 +124,7 @@ export default function ExpenseTypesPage() {
         }),
       });
 
-      const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         setIsModalOpen(false);
         toast.success(
           selectedType
@@ -125,11 +134,10 @@ export default function ExpenseTypesPage() {
         setCurrentPage(1);
         loadExpenseTypes();
       } else {
-        setErrorMsg(data.message || "Operation failed");
+        setErrorMsg(res.errorMessage || res.data?.message || "Operation failed");
       }
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Communication error");
     } finally {
+      submitInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -146,25 +154,24 @@ export default function ExpenseTypesPage() {
   };
 
   const confirmDeleteType = async () => {
-    if (!typeToDelete) return;
+    if (!typeToDelete || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setIsDeleting(true);
     setDeleteError(null);
     try {
-      const res = await fetch(`/api/expense-types/${typeToDelete.id}`, {
+      const res = await safeFetchJson(`/api/expense-types/${typeToDelete.id}`, {
         method: "DELETE",
       });
-      const data = await res.json();
-      if (res.ok && data.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         toast.success("Expense category deleted successfully!");
         setTypeToDelete(null);
         setCurrentPage(1);
         loadExpenseTypes();
       } else {
-        setDeleteError(data.message || "Failed to delete expense type");
+        setDeleteError(res.errorMessage || res.data?.message || "Failed to delete expense type");
       }
-    } catch (err: any) {
-      setDeleteError(err?.message || "Communication error deleting expense category");
     } finally {
+      submitInFlightRef.current = false;
       setIsDeleting(false);
     }
   };
@@ -177,7 +184,7 @@ export default function ExpenseTypesPage() {
   const activeTypes = types.filter((t) => t.status === "Active").length;
   const grandTotalSpent = types.reduce((acc, t) => acc + (t.total_amount || 0), 0);
 
-  if (loading && types.length === 0) {
+  if (loading && !initialLoaded) {
 
     return <PageSkeleton />;
 

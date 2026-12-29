@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import Image from "next/image";
 import {
   Lock,
@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 
 export default function LoginPage() {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -25,12 +24,6 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
   const [isReadOnly, setIsReadOnly] = useState(true);
-
-  // Ensure fields start clean & empty on load
-  useEffect(() => {
-    setEmail("");
-    setPassword("");
-  }, []);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -63,8 +56,8 @@ export default function LoginPage() {
       setTimeout(() => {
         window.location.replace("/dashboard");
       }, 400);
-    } catch (err: any) {
-      setError(err?.message || "একটি অপ্রত্যাশিত সমস্যা ঘটেছে।");
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "একটি অপ্রত্যাশিত সমস্যা ঘটেছে।"));
       setLoading(false);
     }
   }

@@ -6,6 +6,7 @@ import {
   getDefaultStageAgeConfig,
   StageAgeDomain,
 } from "@/lib/age-stage-config";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +19,10 @@ function parseDomain(raw: string | null | undefined): StageAgeDomain | null {
 
 export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) {
+      return authResult.errorResponse;
+    }
     const { searchParams } = new URL(req.url);
     const domain = parseDomain(searchParams.get("type"));
 
@@ -35,10 +40,10 @@ export async function GET(req: NextRequest) {
       status: "success",
       data: { poultry, fish },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Stage Age Config GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "বয়স ও ওজন নির্ধারণ তথ্য লোড করা যায়নি" },
+      { status: "fail", message: getErrorMessage(error, "বয়স ও ওজন নির্ধারণ তথ্য লোড করা যায়নি") },
       { status: 500 }
     );
   }
@@ -46,7 +51,7 @@ export async function GET(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const authResult = await requireAuth(req);
+    const authResult = await requireAuth(req, { requiredRole: "admin" });
     if (authResult.errorResponse) {
       return authResult.errorResponse;
     }
@@ -114,10 +119,10 @@ export async function PUT(req: NextRequest) {
       data: saved,
       message: "বয়স ও ওজনের ধাপ সফলভাবে সংরক্ষণ করা হয়েছে!",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Stage Age Config PUT Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "বয়স ও ওজন নির্ধারণ সংরক্ষণ করা যায়নি" },
+      { status: "fail", message: getErrorMessage(error, "বয়স ও ওজন নির্ধারণ সংরক্ষণ করা যায়নি") },
       { status: 500 }
     );
   }

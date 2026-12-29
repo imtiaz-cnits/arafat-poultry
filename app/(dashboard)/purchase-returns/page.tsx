@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, useMemo, Suspense } from "react";
+import { useCallback, useEffect, useState, useMemo, Suspense, useRef } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -9,17 +10,12 @@ import {
   Plus,
   Search,
   Calendar,
-  Clock,
-  ShoppingCart,
-  Truck,
   ArrowRight,
   CheckSquare,
   Check,
   X,
   Loader2,
-  Barcode,
   Layers,
-  Sparkles,
   Eye,
   FileText,
   Printer,
@@ -29,7 +25,7 @@ import {
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomSelect, Pagination , PageSkeleton } from "@/components/ui";
 import { CustomDatePicker } from "@/components/ui/date-picker";
-import { formatBoxAndPcs, formatTileOrItemQty, parseBoxAndPcs } from "@/lib/tiles-calculator";
+import { formatTileOrItemQty } from "@/lib/tiles-calculator";
 import { useToast } from "@/components/ui/toast";
 
 interface ReturnItem {
@@ -120,9 +116,10 @@ function PurchaseReturnsManagementContent() {
   const [modalReturnDate, setModalReturnDate] = useState(new Date().toISOString().split("T")[0]);
   const [modalReturnNote, setModalReturnNote] = useState("");
   const [submittingReturn, setSubmittingReturn] = useState(false);
+  const submitInFlightRef = useRef(false);
 
   // 1. Fetch History List
-  const fetchReturnList = async () => {
+  const fetchReturnList = useCallback(async () => {
     try {
       setLoading(true);
       const url = `/api/returns?type=purchase`;
@@ -141,37 +138,10 @@ function PurchaseReturnsManagementContent() {
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchReturnList();
-  }, []);
-
-  // Handle URL Query Params
-  useEffect(() => {
-    const purchaseNoParam = searchParams.get("purchase_no");
-    if (purchaseNoParam) {
-      openModalForRecord(purchaseNoParam);
-    }
-  }, [searchParams]);
-
-  // 2. Open Modal & Load Record
-  const openModalForRecord = async (prefillQuery: string = "") => {
-    setLoadedRecord(null);
-    setSelectedItems({});
-    setReturnQuantities({});
-    setModalReturnDate(new Date().toISOString().split("T")[0]);
-    setModalReturnNote("");
-    setModalSearchQuery(prefillQuery);
-    setIsModalOpen(true);
-
-    if (prefillQuery.trim()) {
-      await searchRecordForReturn(prefillQuery.trim());
-    }
-  };
+  }, [toast]);
 
   // Search purchase
-  const searchRecordForReturn = async (queryText: string) => {
+  const searchRecordForReturn = useCallback(async (queryText: string) => {
     const q = queryText.trim();
     if (!q) {
       toast.error("Please enter a purchase memo number");
@@ -202,13 +172,52 @@ function PurchaseReturnsManagementContent() {
         setLoadedRecord(null);
         toast.error(data.message || "Purchase record not found");
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Search error:", err);
       toast.error("Network error while searching record");
     } finally {
       setModalSearching(false);
     }
-  };
+  }, [toast]);
+
+  // 2. Open Modal & Load Record
+  const openModalForRecord = useCallback(async (prefillQuery: string = "") => {
+    setLoadedRecord(null);
+    setSelectedItems({});
+    setReturnQuantities({});
+    setModalReturnDate(new Date().toISOString().split("T")[0]);
+    setModalReturnNote("");
+    setModalSearchQuery(prefillQuery);
+    setIsModalOpen(true);
+
+    if (prefillQuery.trim()) {
+      await searchRecordForReturn(prefillQuery.trim());
+    }
+  }, [searchRecordForReturn]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void fetchReturnList();
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchReturnList]);
+
+  // Handle URL Query Params
+  useEffect(() => {
+    const purchaseNoParam = searchParams.get("purchase_no");
+    if (purchaseNoParam) {
+      let active = true;
+      void Promise.resolve().then(() => {
+        if (active) void openModalForRecord(purchaseNoParam);
+      });
+      return () => {
+        active = false;
+      };
+    }
+  }, [searchParams, openModalForRecord]);
 
   // Quick search from inline card
   const handleQuickSearchSubmit = (e: React.FormEvent) => {
@@ -280,6 +289,7 @@ function PurchaseReturnsManagementContent() {
 
   // Submit Return Action
   const handleSubmitReturn = async () => {
+    if (submitInFlightRef.current) return;
     if (!loadedRecord) {
       toast.error("Please search and load a purchase first");
       return;
@@ -302,6 +312,7 @@ function PurchaseReturnsManagementContent() {
       }
     }
 
+    submitInFlightRef.current = true;
     try {
       setSubmittingReturn(true);
 
@@ -344,10 +355,11 @@ function PurchaseReturnsManagementContent() {
       } else {
         toast.error(data.message || "Failed to process purchase return");
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Submission error:", err);
-      toast.error(err?.message || "An error occurred while saving the return");
+      toast.error(getErrorMessage(err, "An error occurred while saving the return"));
     } finally {
+      submitInFlightRef.current = false;
       setSubmittingReturn(false);
     }
   };

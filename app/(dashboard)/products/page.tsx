@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import { formatBdCurrency } from "@/lib/utils";
 import {
   Package,
@@ -11,23 +12,12 @@ import {
   X,
   Loader2,
   Printer,
-  FileSpreadsheet,
-  Copy,
-  Boxes,
   Barcode,
-  Layers,
-  Sparkles,
   RotateCcw,
   Eye,
   Percent,
 } from "lucide-react";
-import {
-  POPULAR_TILE_SIZES,
-  TILE_GRADES,
-  SURFACE_FINISHES,
-  autoCalculateSqftPerBox,
-  formatBoxAndPcs,
-} from "@/lib/tiles-calculator";
+import { formatBoxAndPcs } from "@/lib/tiles-calculator";
 import { CustomSelect, Pagination, DeleteConfirmModal , PageSkeleton } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 
@@ -74,9 +64,6 @@ export default function ProductsPage() {
   const [selectedBrand, setSelectedBrand] = useState<string>("all");
   const [selectedStockStatus, setSelectedStockStatus] = useState<string>("all");
   const [selectedUnit, setSelectedUnit] = useState<string>("all");
-  const [selectedTileSize, setSelectedTileSize] = useState<string>("all");
-  const [selectedGrade, setSelectedGrade] = useState<string>("all");
-  const [selectedSurfaceFinish, setSelectedSurfaceFinish] = useState<string>("all");
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -145,7 +132,13 @@ export default function ProductsPage() {
   }
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadData();
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   function handleOpenCreate() {
@@ -248,8 +241,8 @@ export default function ProductsPage() {
       // Post-Creation Reset Rule: Reset pagination & refresh
       setCurrentPage(1);
       loadData();
-    } catch (err: any) {
-      setError(err?.message || "An error occurred");
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "An error occurred"));
     } finally {
       setSubmitting(false);
     }
@@ -283,7 +276,10 @@ export default function ProductsPage() {
 
   // When bulkBrandId changes, select all matching products by default
   useEffect(() => {
-    if (bulkModalOpen) {
+    if (!bulkModalOpen) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
       if (bulkBrandId === "all") {
         setBulkSelectedIds(new Set(products.map((p) => p.id)));
       } else {
@@ -293,7 +289,10 @@ export default function ProductsPage() {
           )
         );
       }
-    }
+    });
+    return () => {
+      active = false;
+    };
   }, [bulkBrandId, bulkModalOpen, products]);
 
   const handleBulkUpdate = async (e: React.FormEvent) => {
@@ -329,14 +328,12 @@ export default function ProductsPage() {
       } else {
         toast.error(data.message || "Failed to bulk update prices");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "Communication error");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "Communication error"));
     } finally {
       setBulkSubmitting(false);
     }
   };
-
-  const isTilesSelected = false;
 
   const categoryOptions = [
     { value: "all", label: "All Categories" },
@@ -352,49 +349,6 @@ export default function ProductsPage() {
       value: String(b.id),
       label: b.name || `Brand #${b.id}`,
     })),
-  ];
-
-  // Tile-specific filter options: gathered from DB products + standard constants
-  const dbTileSizes = new Set(
-    products
-      .filter((p) => Boolean(p.tile_size && p.tile_size.trim()))
-      .map((p) => p.tile_size!.trim())
-  );
-  const sortedTileSizes = [
-    ...Array.from(dbTileSizes),
-    ...POPULAR_TILE_SIZES.map((s) => s.value).filter((s) => !dbTileSizes.has(s)),
-  ];
-  const tileSizeOptions = [
-    { value: "all", label: "All Sizes" },
-    ...sortedTileSizes.map((s) => ({ value: s, label: s })),
-  ];
-
-  const dbGrades = new Set(
-    products
-      .filter((p) => Boolean(p.grade && p.grade.trim()))
-      .map((p) => p.grade!.trim())
-  );
-  const sortedGrades = [
-    ...Array.from(dbGrades),
-    ...TILE_GRADES.map((g) => g.value).filter((g) => !dbGrades.has(g)),
-  ];
-  const gradeOptions = [
-    { value: "all", label: "All Grades" },
-    ...sortedGrades.map((g) => ({ value: g, label: g })),
-  ];
-
-  const dbFinishes = new Set(
-    products
-      .filter((p) => Boolean(p.surface_finish && p.surface_finish.trim()))
-      .map((p) => p.surface_finish!.trim())
-  );
-  const sortedFinishes = [
-    ...Array.from(dbFinishes),
-    ...SURFACE_FINISHES.filter((f) => !dbFinishes.has(f)),
-  ];
-  const finishOptions = [
-    { value: "all", label: "All Finishes" },
-    ...sortedFinishes.map((f) => ({ value: f, label: f })),
   ];
 
   const stockStatusOptions = [
@@ -415,22 +369,13 @@ export default function ProductsPage() {
   const hasActiveFilters =
     search.trim() !== "" ||
     selectedCategory !== "all" ||
-    (isTilesSelected ? (
-      selectedTileSize !== "all" ||
-      selectedGrade !== "all" ||
-      selectedSurfaceFinish !== "all"
-    ) : (
-      selectedBrand !== "all"
-    )) ||
+    selectedBrand !== "all" ||
     selectedStockStatus !== "all" ||
     selectedUnit !== "all";
 
   const handleCategoryChange = (catId: string) => {
     setSelectedCategory(catId);
     setSelectedBrand("all");
-    setSelectedTileSize("all");
-    setSelectedGrade("all");
-    setSelectedSurfaceFinish("all");
     setCurrentPage(1);
   };
 
@@ -440,9 +385,6 @@ export default function ProductsPage() {
     setSelectedBrand("all");
     setSelectedStockStatus("all");
     setSelectedUnit("all");
-    setSelectedTileSize("all");
-    setSelectedGrade("all");
-    setSelectedSurfaceFinish("all");
     setCurrentPage(1);
   };
 
@@ -468,34 +410,10 @@ export default function ProductsPage() {
       }
     }
 
-    // 3. Conditional Tile / Non-Tile Filters
-    if (isTilesSelected) {
-      // Tile Size
-      if (selectedTileSize !== "all") {
-        if (!p.tile_size || p.tile_size.toLowerCase() !== selectedTileSize.toLowerCase()) {
-          return false;
-        }
-      }
-
-      // Grade
-      if (selectedGrade !== "all") {
-        if (!p.grade || p.grade.toLowerCase() !== selectedGrade.toLowerCase()) {
-          return false;
-        }
-      }
-
-      // Surface Finish
-      if (selectedSurfaceFinish !== "all") {
-        if (!p.surface_finish || p.surface_finish.toLowerCase() !== selectedSurfaceFinish.toLowerCase()) {
-          return false;
-        }
-      }
-    } else {
-      // Non-tiles: Brand Filter
-      if (selectedBrand !== "all") {
-        if (String(p.brand_id) !== String(selectedBrand)) {
-          return false;
-        }
+    // 3. Brand Filter
+    if (selectedBrand !== "all") {
+      if (String(p.brand_id) !== String(selectedBrand)) {
+        return false;
       }
     }
 
@@ -658,66 +576,19 @@ export default function ProductsPage() {
               />
             </div>
 
-            {/* Conditional Filters: If Tiles category selected -> Size, Grade, Finish; Otherwise -> Brand */}
-            {isTilesSelected ? (
-              <>
-                {/* Tile Size Filter */}
-                <div className="w-full md:w-[135px]">
-                  <CustomSelect
-                    value={selectedTileSize}
-                    onChange={(val) => {
-                      setSelectedTileSize(String(val));
-                      setCurrentPage(1);
-                    }}
-                    options={tileSizeOptions}
-                    placeholder="All Sizes"
-                    className="[&_button]:!min-h-[38px] [&_button]:!h-[38px] [&_button]:!py-1"
-                  />
-                </div>
-
-                {/* Tile Grade Filter */}
-                <div className="w-full md:w-[130px]">
-                  <CustomSelect
-                    value={selectedGrade}
-                    onChange={(val) => {
-                      setSelectedGrade(String(val));
-                      setCurrentPage(1);
-                    }}
-                    options={gradeOptions}
-                    placeholder="All Grades"
-                    className="[&_button]:!min-h-[38px] [&_button]:!h-[38px] [&_button]:!py-1"
-                  />
-                </div>
-
-                {/* Tile Surface Finish Filter */}
-                <div className="w-full md:w-[140px]">
-                  <CustomSelect
-                    value={selectedSurfaceFinish}
-                    onChange={(val) => {
-                      setSelectedSurfaceFinish(String(val));
-                      setCurrentPage(1);
-                    }}
-                    options={finishOptions}
-                    placeholder="All Finishes"
-                    className="[&_button]:!min-h-[38px] [&_button]:!h-[38px] [&_button]:!py-1"
-                  />
-                </div>
-              </>
-            ) : (
-              /* Brand Filter (shown when NOT Tiles category) */
-              <div className="w-full md:w-[150px]">
-                <CustomSelect
-                  value={selectedBrand}
-                  onChange={(val) => {
-                    setSelectedBrand(String(val));
-                    setCurrentPage(1);
-                  }}
-                  options={brandOptions}
-                  placeholder="All Brands"
-                  className="[&_button]:!min-h-[38px] [&_button]:!h-[38px] [&_button]:!py-1"
-                />
-              </div>
-            )}
+            {/* Brand Filter */}
+            <div className="w-full md:w-[150px]">
+              <CustomSelect
+                value={selectedBrand}
+                onChange={(val) => {
+                  setSelectedBrand(String(val));
+                  setCurrentPage(1);
+                }}
+                options={brandOptions}
+                placeholder="All Brands"
+                className="[&_button]:!min-h-[38px] [&_button]:!h-[38px] [&_button]:!py-1"
+              />
+            </div>
 
             {/* Stock Status Filter */}
             <div className="w-full md:w-[155px]">
@@ -817,7 +688,7 @@ export default function ProductsPage() {
               ) : displayedProducts.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="text-center text-slate-400 font-medium p-[10px]">
-                    No products found. Click "Add Product" to create your first item.
+                    No products found. Click &quot;Add Product&quot; to create your first item.
                   </td>
                 </tr>
               ) : (
@@ -1029,8 +900,6 @@ export default function ProductsPage() {
 
       {/* Add / Edit Product Modal (Strict Rule 6.1 - 6.4) */}
       {modalOpen && (() => {
-        const isTilesCategory = false;
-
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4">
             {/* Unified Container: border-radius: 16px, max-height 92vh, max-w-4xl for spacious view */}
@@ -1199,173 +1068,6 @@ export default function ProductsPage() {
                       </p>
                     </div>
                   </div>
-
-                  {/* Tiles Specifications & Packaging Section - STRICTLY VISIBLE ONLY FOR TILES */}
-                  {isTilesCategory && (
-                    <div className="border border-rose-200 dark:border-rose-950/70 rounded-2xl p-4 bg-gradient-to-br from-rose-50/50 via-white to-slate-50/50 dark:from-rose-950/20 dark:via-slate-900 dark:to-slate-900/60 space-y-3.5 animate-in fade-in duration-200">
-                      <div className="flex items-center justify-between pb-2 border-b border-rose-100 dark:border-slate-800">
-                        <div className="flex items-center gap-2">
-                          <div className="w-6 h-6 rounded-lg bg-rose-600 text-white flex items-center justify-center">
-                            <Layers className="w-3.5 h-3.5" />
-                          </div>
-                          <div>
-                            <h4 className="text-xs font-extrabold text-slate-800 dark:text-white leading-tight">
-                              Tiles Specifications & Packaging Calculator
-                            </h4>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                              For Tiles items: Size, Box to Sq.Ft conversion, Grade & Surface Finish
-                            </p>
-                          </div>
-                        </div>
-                        {formData.tile_size && (
-                          <span className="whitespace-nowrap inline-flex items-center shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900">
-                            Tiles Mode Active
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Popular Size Pills */}
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                          Tile Dimensions / Size (Quick Pick)
-                        </label>
-                        <div className="flex flex-wrap gap-1.5 mb-2">
-                          {POPULAR_TILE_SIZES.map((size) => (
-                            <button
-                              key={size.value}
-                              type="button"
-                              onClick={() => {
-                                setFormData({
-                                  ...formData,
-                                  tile_size: size.value,
-                                  sqft_per_box: size.defaultSqftPerBox ? String(size.defaultSqftPerBox) : formData.sqft_per_box,
-                                  pcs_per_box: size.defaultPcsPerBox ? String(size.defaultPcsPerBox) : formData.pcs_per_box,
-                                });
-                              }}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${formData.tile_size === size.value
-                                  ? "bg-rose-600 text-white border-rose-700 shadow-xs"
-                                  : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-[#cbd5e1] dark:border-[#334155] hover:border-emerald-500"
-                                }`}
-                            >
-                              {size.label}
-                            </button>
-                          ))}
-                        </div>
-
-                        <input
-                          type="text"
-                          value={formData.tile_size}
-                          onChange={(e) => {
-                            const newSize = e.target.value;
-                            const pcs = parseFloat(formData.pcs_per_box || "0");
-                            const autoSqft = autoCalculateSqftPerBox(newSize, pcs);
-                            setFormData({
-                              ...formData,
-                              tile_size: newSize,
-                              ...(autoSqft !== null ? { sqft_per_box: String(autoSqft) } : {}),
-                            });
-                          }}
-                          placeholder="Or enter custom size (e.g. 8/12, 12x24, 10.5/24)"
-                          className="w-full h-[38px] px-3 rounded-xl bg-white dark:bg-slate-800/90 text-xs text-slate-800 dark:text-white border-[1.5px] border-[#cbd5e1] dark:border-[#334155] focus:outline-none focus:border-emerald-600 font-medium"
-                        />
-                      </div>
-
-                      {/* Box Packaging & Conversion Fields */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                            Sq.Ft per Box (বক্সে মোট স্কয়ার ফিট)
-                          </label>
-                          <input
-                            type="number"
-                            step="0.001"
-                            min="0"
-                            value={formData.sqft_per_box}
-                            onChange={(e) => setFormData({ ...formData, sqft_per_box: e.target.value })}
-                            placeholder="e.g. 16.66 or 16.0"
-                            className="w-full h-[40px] px-3.5 rounded-xl bg-white dark:bg-slate-800/90 text-xs font-bold text-rose-700 dark:text-rose-400 border-[1.5px] border-[#cbd5e1] dark:border-[#334155] focus:outline-none focus:border-emerald-600"
-                          />
-                          <p className="text-[10px] text-slate-400 mt-0.5">
-                            Required for live POS Box ⇄ Sq.Ft billing conversion.
-                          </p>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                            Pieces per Box (বক্সে মোট পিস)
-                          </label>
-                          <input
-                            type="number"
-                            min="1"
-                            value={formData.pcs_per_box}
-                            onChange={(e) => {
-                              const newPcs = e.target.value;
-                              const pcsNum = parseFloat(newPcs || "0");
-                              const autoSqft = autoCalculateSqftPerBox(formData.tile_size, pcsNum);
-                              setFormData({
-                                ...formData,
-                                pcs_per_box: newPcs,
-                                ...(autoSqft !== null ? { sqft_per_box: String(autoSqft) } : {}),
-                              });
-                            }}
-                            placeholder="e.g. 25, 11, 10, 8, 4"
-                            className="w-full h-[40px] px-3.5 rounded-xl bg-white dark:bg-slate-800/90 text-xs font-bold text-slate-800 dark:text-white border-[1.5px] border-[#cbd5e1] dark:border-[#334155] focus:outline-none focus:border-emerald-600"
-                          />
-                          <p className="text-[10px] text-slate-400 mt-0.5">
-                            Useful for loose piece calculations.
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Grade & Surface Finish */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                            Tiles Grade / Quality
-                          </label>
-                          <div className="flex flex-wrap gap-1.5">
-                            {TILE_GRADES.map((g) => (
-                              <button
-                                key={g.value}
-                                type="button"
-                                onClick={() => setFormData({ ...formData, grade: formData.grade === g.value ? "" : g.value })}
-                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${formData.grade === g.value
-                                    ? "bg-emerald-600 text-white border-emerald-700 shadow-xs"
-                                    : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-[#cbd5e1] dark:border-[#334155] hover:border-emerald-400"
-                                  }`}
-                              >
-                                {g.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                            Surface Finish
-                          </label>
-                          <CustomSelect
-                            options={SURFACE_FINISHES.map((f) => ({ value: f, label: f }))}
-                            value={formData.surface_finish}
-                            onChange={(val) => setFormData({ ...formData, surface_finish: String(val) })}
-                            placeholder="Select Surface Finish (Optional)"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Live Packaging Badge */}
-                      {formData.sqft_per_box && (
-                        <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center justify-between">
-                          <span>📦 1 Box = {formData.sqft_per_box} Sq.Ft {formData.pcs_per_box ? `(${formData.pcs_per_box} Pcs)` : ""}</span>
-                          {formData.sell_price && Number(formData.sqft_per_box) > 0 && (
-                            <span className="text-[11px] font-black">
-                              Rate: ৳{(Number(formData.sell_price) / Number(formData.sqft_per_box)).toFixed(2)} / Sq.Ft
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
 
                 {/* Modal Footer (Rule 6.4) - Fixed at bottom outside the scroll area, zero content bleed! */}

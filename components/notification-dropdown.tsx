@@ -48,7 +48,6 @@ export function NotificationDropdown() {
     items: [],
   });
   const [isLoading, setIsLoading] = useState(false);
-  const [hasUnread, setHasUnread] = useState(true);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Fetch notifications
@@ -68,11 +67,28 @@ export function NotificationDropdown() {
   };
 
   useEffect(() => {
-    fetchNotifications();
+    let active = true;
+    const loadSilent = async () => {
+      try {
+        const res = await fetch("/api/notifications");
+        const json = await res.json();
+        if (active && json.status === "success" && json.data) {
+          setData(json.data);
+        }
+      } catch (err) {
+        console.error("Failed to fetch notifications:", err);
+      }
+    };
+    void loadSilent();
 
     // Auto-refresh every 60 seconds
-    const interval = setInterval(fetchNotifications, 60000);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      void loadSilent();
+    }, 60000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
   }, []);
 
   // Close on outside click
@@ -94,7 +110,6 @@ export function NotificationDropdown() {
   const toggleDropdown = () => {
     setIsOpen((prev) => !prev);
     if (!isOpen) {
-      setHasUnread(false);
       fetchNotifications();
     }
   };

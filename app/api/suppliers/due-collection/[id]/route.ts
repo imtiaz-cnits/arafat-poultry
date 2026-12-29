@@ -1,78 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
-import { verifyToken } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
 import { isProtectedSuperAdmin } from "@/lib/roles";
 import { recordActivity } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
-
-/**
- * Strictly authenticate a logged-in Super Admin (NO fallback admin allowed).
- */
-async function requireStrictSuperAdmin(req: NextRequest) {
-  let token: string | undefined;
-  const authHeader = req.headers.get("authorization");
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    token = authHeader.substring(7).trim();
-  } else {
-    token = req.cookies.get("token")?.value;
-  }
-
-  if (!token) {
-    return {
-      user: null,
-      errorResponse: NextResponse.json(
-        { status: "fail", message: "অনুমোদিত লগইন পাওয়া যায়নি।" },
-        { status: 401 }
-      ),
-    };
-  }
-
-  const payload = verifyToken(token) as { userId?: number; id?: number } | null;
-  const userId = payload?.userId || payload?.id;
-  if (!userId) {
-    return {
-      user: null,
-      errorResponse: NextResponse.json(
-        { status: "fail", message: "অবৈধ সেশন টোকেন।" },
-        { status: 401 }
-      ),
-    };
-  }
-
-  const user = await prisma.users.findUnique({
-    where: { id: BigInt(userId) },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      role: true,
-      status: true,
-    },
-  });
-
-  if (!user || user.status !== "approved" || !isProtectedSuperAdmin(user)) {
-    return {
-      user: null,
-      errorResponse: NextResponse.json(
-        {
-          status: "fail",
-          message: "শুধুমাত্র সুপার অ্যাডমিন এই পেমেন্ট এন্ট্রি ডিলিট করতে পারবেন!",
-        },
-        { status: 403 }
-      ),
-    };
-  }
-
-  return {
-    user: {
-      ...user,
-      id: Number(user.id),
-    },
-    errorResponse: undefined,
-  };
-}
 
 // DELETE: Super Admin ONLY — cleanly delete a supplier due payment across all related tables
 export async function DELETE(
@@ -80,9 +13,18 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await requireStrictSuperAdmin(req);
+    const auth = await requireAuth(req, { requiredRole: "super_admin" });
     if (auth.errorResponse) return auth.errorResponse;
-    const superAdmin = auth.user!;
+    if (!isProtectedSuperAdmin(auth.user)) {
+      return NextResponse.json(
+        {
+          status: "fail",
+          message: "শুধুমাত্র সুপার অ্যাডমিন এই পেমেন্ট এন্ট্রি ডিলিট করতে পারবেন!",
+        },
+        { status: 403 }
+      );
+    }
+    const superAdmin = auth.user;
 
     const { id } = await params;
     if (!id || !/^\d+$/.test(id)) {
@@ -212,12 +154,17 @@ export async function DELETE(
 
         let runningBal = openingBalance;
         for (const entry of remainingEntries) {
-          runningBal = Number(
-            Math.max(
-              0,
-              runningBal + Number(entry.credit || 0) - Number(entry.debit || 0)
-            ).toFixed(2)
-          );
+          // Legacy FEED_EGG_CARRYOVER markers created before balanced debit=credit are non-additive audit markers
+          const isLegacyUnbalancedCarryover =
+            entry.reference_type === "FEED_EGG_CARRYOVER" && Number(entry.debit || 0) === 0;
+          if (!isLegacyUnbalancedCarryover) {
+            runningBal = Number(
+              Math.max(
+                0,
+                runningBal + Number(entry.credit || 0) - Number(entry.debit || 0)
+              ).toFixed(2)
+            );
+          }
           if (Math.abs(Number(entry.balance || 0) - runningBal) > 0.005) {
             await tx.party_ledger_entries.update({
               where: { id: entry.id },

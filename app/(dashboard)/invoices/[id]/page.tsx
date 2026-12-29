@@ -1,13 +1,11 @@
 "use client";
-import { PageSkeleton } from "@/components/ui/table-skeleton";
 
 import { useEffect, useState, use } from "react";
-import Link from "next/link";
+import { getErrorMessage } from "@/lib/error-utils";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { Printer, ArrowLeft, Loader2 } from "lucide-react";
 import { numberToBanglaWords } from "@/lib/utils";
-import { formatBdCurrency } from "@/lib/utils";
 
 interface InvoiceDetail {
   id: number;
@@ -77,8 +75,8 @@ export default function InvoiceBillPage({
         } else {
           setError(data.message || "Failed to load invoice bill");
         }
-      } catch (err: any) {
-        setError(err?.message || "Communication error loading invoice");
+      } catch (err: unknown) {
+        setError(getErrorMessage(err, "Communication error loading invoice"));
       } finally {
         setLoading(false);
       }
@@ -97,46 +95,6 @@ export default function InvoiceBillPage({
     const month = String(d.getMonth() + 1).padStart(2, "0");
     const year = d.getFullYear();
     return `${day}-${month}-${year}`;
-  };
-
-  // Convert number to Bangladeshi Taka words
-  const numberToWords = (num: number): string => {
-    const a = [
-      "", "One ", "Two ", "Three ", "Four ", "Five ", "Six ", "Seven ", "Eight ", "Nine ",
-      "Ten ", "Eleven ", "Twelve ", "Thirteen ", "Fourteen ", "Fifteen ", "Sixteen ",
-      "Seventeen ", "Eighteen ", "Nineteen "
-    ];
-    const b = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
-
-    const inWords = (n: number): string => {
-      let str = "";
-      if (n > 9999999) {
-        str += inWords(Math.floor(n / 10000000)) + "Crore ";
-        n %= 10000000;
-      }
-      if (n > 99999) {
-        str += inWords(Math.floor(n / 100000)) + "Lakh ";
-        n %= 100000;
-      }
-      if (n > 999) {
-        str += inWords(Math.floor(n / 1000)) + "Thousand ";
-        n %= 1000;
-      }
-      if (n > 99) {
-        str += inWords(Math.floor(n / 100)) + "Hundred ";
-        n %= 100;
-      }
-      if (n > 19) {
-        str += b[Math.floor(n / 10)] + " " + a[n % 10];
-      } else {
-        str += a[n];
-      }
-      return str;
-    };
-
-    const whole = Math.floor(Math.abs(num));
-    if (whole === 0) return "Zero";
-    return inWords(whole).trim();
   };
 
   if (loading) {
@@ -174,12 +132,6 @@ export default function InvoiceBillPage({
       ? Math.min(rawPrevDue, Math.max(0, liveCustomerDue - todayDue))
       : rawPrevDue;
   const grandTotalDue = todayDue + prevDue;
-
-  if (loading && !invoice) {
-
-    return <PageSkeleton />;
-
-  }
 
   return (
     <div className="font-sans">

@@ -1,10 +1,59 @@
 import prisma from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
+import {
+  DEFAULT_EGG_TRAY_CAPACITY,
+  resolveEggTrayCapacityValue,
+} from "@/lib/egg-config";
+
+export { DEFAULT_EGG_TRAY_CAPACITY, resolveEggTrayCapacityValue };
 
 export interface EggConversionResult {
   pieces: number;
   halis: number;
   dozens: number;
   trays: number;
+}
+
+/**
+ * Resolves configured Egg Tray Capacity from env (EGG_TRAY_CAPACITY) or
+ * unit_conversions table (Tray/খাঁচা -> Piece), safely defaulting to 30.
+ */
+export async function getConfiguredEggTrayCapacity(
+  tx?: Prisma.TransactionClient
+): Promise<number> {
+  const envRaw = process.env.EGG_TRAY_CAPACITY;
+  if (envRaw !== undefined && envRaw.trim() !== "") {
+    const envVal = Number(envRaw.trim());
+    if (Number.isFinite(envVal) && envVal > 0) {
+      return Math.round(envVal);
+    }
+  }
+
+  try {
+    const client = tx || prisma;
+    const conv = await client.unit_conversions.findFirst({
+      where: {
+        OR: [
+          { note: { contains: "EGG_TRAY" } },
+          { from_units: { unit_name: { contains: "খাঁচা" } } },
+          { from_units: { unit_name: { contains: "Tray" } } },
+        ],
+      },
+      orderBy: { id: "desc" },
+      select: { conversion_rate: true, operator: true },
+    });
+
+    if (conv && conv.operator === "MULTIPLY") {
+      const rate = Number(conv.conversion_rate);
+      if (Number.isFinite(rate) && rate > 0) {
+        return Math.round(rate);
+      }
+    }
+  } catch {
+    // Fallback safely to standard 30-egg tray capacity if config lookup fails
+  }
+
+  return DEFAULT_EGG_TRAY_CAPACITY;
 }
 
 /**
@@ -51,9 +100,9 @@ export async function convertUnit(
 export function convertEggUnits(
   quantity: number,
   fromUnit: "piece" | "hali" | "dozen" | "tray",
-  trayCapacity: number = 30
+  trayCapacity: number = DEFAULT_EGG_TRAY_CAPACITY
 ): EggConversionResult {
-  const cap = trayCapacity > 0 ? trayCapacity : 30;
+  const cap = resolveEggTrayCapacityValue(trayCapacity);
   const q = Math.max(0, quantity);
   let totalPieces = 0;
 

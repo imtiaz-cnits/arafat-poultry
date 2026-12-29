@@ -18,7 +18,9 @@ export async function exportReportToPdf(
     import("jspdf"),
     import("html2canvas-pro"),
   ]);
-  const html2canvas = (html2canvasModule as any).default || html2canvasModule;
+  type Html2CanvasFn = (element: HTMLElement, options?: Record<string, unknown>) => Promise<HTMLCanvasElement>;
+  const modObj = html2canvasModule as unknown as { default?: Html2CanvasFn };
+  const html2canvas = (modObj.default || html2canvasModule) as unknown as Html2CanvasFn;
 
   const filename = (options?.filename || "arafat-poultry-report").replace(/\.pdf$/i, "") + ".pdf";
 

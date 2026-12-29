@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { isTilesCategoryName } from "@/lib/challan-service";
+import { requireAuth } from "@/lib/auth";
+import { parsePositiveIntId } from "@/lib/financial-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -9,12 +11,16 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = await params;
-    if (!id) {
-      return NextResponse.json({ status: "fail", message: "Invoice ID required" }, { status: 400 });
+    const authResult = await requireAuth(req, { requiredPermission: "memo" });
+    if (authResult.errorResponse) {
+      return authResult.errorResponse;
     }
 
-    const orderId = BigInt(id);
+    const { id } = await params;
+    const orderId = parsePositiveIntId(id);
+    if (!orderId) {
+      return NextResponse.json({ status: "fail", message: "Invalid Invoice ID" }, { status: 400 });
+    }
 
     const order = await prisma.orders.findUnique({
       where: { id: orderId },
@@ -38,14 +44,14 @@ export async function GET(
       return NextResponse.json({ status: "fail", message: "Invoice not found" }, { status: 404 });
     }
 
-    // Check line items
-    const tilesLines = order.order_details.filter((line) =>
-      isTilesCategoryName(line.products?.categories?.category_name)
+    // Check real invoice line items (prioritize lines pending challan dispatch, else dispatchable invoiced lines)
+    const dispatchableLines = order.order_details.filter(
+      (line) => parseFloat(String(line.quantity || "0")) > 0
     );
-
-    const pendingTilesLines = tilesLines.filter(
+    const pendingLines = dispatchableLines.filter(
       (line) => line.stock_lifecycle_state === "PENDING_CHALLAN"
     );
+    const eligibleLines = pendingLines.length > 0 ? pendingLines : dispatchableLines;
 
     const existingChallan = order.challans;
 
@@ -58,15 +64,18 @@ export async function GET(
     } else if (order.challan_status === "DELIVERED") {
       isEligible = false;
       reason = "Invoice delivery already completed (Legacy or Fulfilled)";
-    } else if (tilesLines.length === 0) {
+    } else if (!order.customer_id) {
       isEligible = false;
-      reason = "No Tiles items in this invoice (Challan not required)";
-    } else if (pendingTilesLines.length > 0) {
-      isEligible = true;
-      reason = "Ready to generate delivery Challan";
+      reason = "Walk-in order without a customer record cannot generate a Delivery Challan";
+    } else if (eligibleLines.length === 0) {
+      isEligible = false;
+      reason = "No dispatchable items found in this invoice";
     } else {
-      isEligible = false;
-      reason = "All lines already fulfilled or deducted";
+      isEligible = true;
+      reason =
+        pendingLines.length > 0
+          ? "Ready to generate delivery Challan and deduct stock"
+          : "Ready to generate delivery Challan";
     }
 
     return NextResponse.json({
@@ -96,7 +105,7 @@ export async function GET(
               status: existingChallan.status,
             }
           : null,
-        tiles_items: pendingTilesLines.map((line) => ({
+        tiles_items: eligibleLines.map((line) => ({
           order_detail_id: Number(line.id),
           product_id: Number(line.product_id),
           product_name: line.products.product_name,
@@ -111,10 +120,10 @@ export async function GET(
         })),
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Eligible Invoice Check Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Eligibility check failed" },
+      { status: "fail", message: getErrorMessage(error, "Eligibility check failed") },
       { status: 500 }
     );
   }

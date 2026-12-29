@@ -3,6 +3,11 @@ import { Prisma } from "@prisma/client";
 import { recordPartyTransaction } from "@/lib/party-ledger-service";
 import { recordFinancialTransaction, getAccountByPaymentMethod } from "@/lib/financial-service";
 import { deductUnifiedEggStock, ensureUnifiedEggProduct } from "@/lib/egg-service";
+import {
+  DEFAULT_EGG_TRAY_CAPACITY,
+  getConfiguredEggTrayCapacity,
+  resolveEggTrayCapacityValue,
+} from "@/lib/unit-service";
 import { recordStockMovement } from "@/lib/stock-service";
 import { logAudit } from "@/lib/audit-service";
 
@@ -26,10 +31,14 @@ export interface EggSettlementMeta {
   user_note?: string;
 }
 
-export function eggUnitToPieces(qty: number, unit: EggBarterUnit): number {
+export function eggUnitToPieces(
+  qty: number,
+  unit: EggBarterUnit,
+  trayCapacity: number = DEFAULT_EGG_TRAY_CAPACITY
+): number {
   const q = Math.max(0, Number(qty || 0));
   if (unit === "hali") return Math.round(q * 4);
-  if (unit === "khacha") return Math.round(q * 30);
+  if (unit === "khacha") return Math.round(q * resolveEggTrayCapacityValue(trayCapacity));
   return Math.round(q);
 }
 
@@ -102,7 +111,7 @@ export interface SupplierBarterOverview {
 export async function getSupplierFeedEggBarterSummary(
   supplierId: bigint | number,
   month?: string,
-  txOrPrisma: any = prisma
+  txOrPrisma: Prisma.TransactionClient | typeof prisma = prisma
 ): Promise<SupplierBarterOverview | null> {
   const suppId = BigInt(supplierId);
   const supplier = await txOrPrisma.suppliers.findUnique({
@@ -162,7 +171,7 @@ export async function getSupplierFeedEggBarterSummary(
     const carryoverForThis = carryoverByPurchaseRef.get(p.purchase_id) || 0;
     const cashPaid = Math.max(0, rawPaid - carryoverForThis);
     const bags = (p.purchase_order_details || []).reduce(
-      (s: number, d: any) => s + (parseFloat(d.quantity || "0") || 0),
+      (s: number, d) => s + (parseFloat(d.quantity || "0") || 0),
       0
     );
 
@@ -264,7 +273,8 @@ export async function recordFeedEggExchange(params: {
   const qty = Number(params.qty || 0);
   const rate = Number(params.rate || 0);
   const unit: EggBarterUnit = params.unit || "piece";
-  const pieces = eggUnitToPieces(qty, unit);
+  const configuredTrayCap = unit === "khacha" ? await getConfiguredEggTrayCapacity() : DEFAULT_EGG_TRAY_CAPACITY;
+  const pieces = eggUnitToPieces(qty, unit, configuredTrayCap);
   const totalValue = Number((qty * rate).toFixed(2));
 
   if (qty <= 0 || pieces <= 0 || rate <= 0 || totalValue <= 0) {
@@ -368,7 +378,8 @@ export async function updateFeedEggExchange(params: {
   const qty = Number(params.qty || 0);
   const rate = Number(params.rate || 0);
   const unit: EggBarterUnit = params.unit || "piece";
-  const newPieces = eggUnitToPieces(qty, unit);
+  const configuredTrayCap = unit === "khacha" ? await getConfiguredEggTrayCapacity() : DEFAULT_EGG_TRAY_CAPACITY;
+  const newPieces = eggUnitToPieces(qty, unit, configuredTrayCap);
   const newTotalValue = Number((qty * rate).toFixed(2));
 
   if (qty <= 0 || newPieces <= 0 || rate <= 0 || newTotalValue <= 0) {

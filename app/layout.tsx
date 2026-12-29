@@ -1,6 +1,14 @@
 import type { Metadata } from "next";
+import { Baloo_Da_2 } from "next/font/google";
 import { Providers } from "@/components/providers";
 import "./globals.css";
+
+const balooDa2 = Baloo_Da_2({
+  subsets: ["bengali", "latin"],
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-baloo-da-2",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
   title: "Arafat Poultry & Fisheries | Quality Products. Trusted Service.",
@@ -22,19 +30,18 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" className={balooDa2.variable} suppressHydrationWarning>
       <head>
         <link rel="icon" href="/fav-icon.png" type="image/png" />
         <link rel="apple-touch-icon" href="/fav-icon.png" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
-          href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@400;500;600;700;800&family=Valley+Sans:ital,wght@0,300..800;1,300..800&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Valley+Sans:ital,wght@0,300..800;1,300..800&display=swap"
           rel="stylesheet"
         />
         <script
           id="theme-initializer"
-          async
           dangerouslySetInnerHTML={{
             __html: `
               try {

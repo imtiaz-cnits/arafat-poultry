@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +11,9 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "expenses" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const { id } = await params;
     const typeId = BigInt(id);
     const body = await req.json();
@@ -25,10 +29,9 @@ export async function PUT(
     });
 
     try {
-      const authUser = await getAuthUser(req);
       await recordActivity({
         req,
-        userId: authUser?.id,
+        userId,
         action: "UPDATE",
         module: "Expenses",
         entityId: String(updated.id),
@@ -46,8 +49,8 @@ export async function PUT(
       },
     });
 
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }
 
@@ -56,6 +59,12 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req, {
+      requiredRole: ["admin", "manager"],
+      requiredPermission: "expenses",
+    });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const { id } = await params;
     const typeId = BigInt(id);
 
@@ -83,10 +92,9 @@ export async function DELETE(
     });
 
     try {
-      const authUser = await getAuthUser(req);
       await recordActivity({
         req,
-        userId: authUser?.id,
+        userId,
         action: "DELETE",
         module: "Expenses",
         entityId: String(typeId),
@@ -98,7 +106,7 @@ export async function DELETE(
       status: "success",
       message: "Expense type deleted successfully",
     });
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }

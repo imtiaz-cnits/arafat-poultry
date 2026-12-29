@@ -1,20 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { safeFetchJson } from "@/lib/client-fetch";
 import Link from "next/link";
 import {
   Users,
   Plus,
   Search,
-  Phone,
-  MapPin,
-  Mail,
   Wallet,
   Edit2,
   Trash2,
   X,
   Loader2,
-  CheckCircle,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
 import { useToast } from "@/components/ui/toast";
@@ -35,7 +33,10 @@ export default function CustomersPage() {
   const { toast } = useToast();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const submitInFlightRef = useRef(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -71,24 +72,29 @@ export default function CustomersPage() {
   const [collecting, setCollecting] = useState(false);
   const [collectError, setCollectError] = useState<string | null>(null);
 
-  const loadCustomers = async () => {
+  const loadCustomers = useCallback(async (signal?: AbortSignal) => {
     try {
       setLoading(true);
-      const res = await fetch(`/api/customers?search=${encodeURIComponent(search)}`);
-      const data = await res.json();
-      if (data.status === "success") {
-        setCustomers(data.data);
+      const res = await safeFetchJson(`/api/customers?search=${encodeURIComponent(debouncedSearch)}`, {
+        signal,
+      });
+      if (res.aborted) return;
+      if (res.ok && res.data?.status === "success") {
+        setCustomers(res.data.data);
       }
-    } catch (err) {
-      console.error(err);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+        setInitialLoaded(true);
+      }
     }
-  };
+  }, [debouncedSearch]);
 
   useEffect(() => {
-    loadCustomers();
-  }, [search]);
+    const controller = new AbortController();
+    loadCustomers(controller.signal);
+    return () => controller.abort();
+  }, [loadCustomers]);
 
   const handleOpenEdit = (c: Customer) => {
     setSelectedCustomer(c);
@@ -121,7 +127,7 @@ export default function CustomersPage() {
 
   const handleSubmitCollection = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!collectCustomer) return;
+    if (!collectCustomer || submitInFlightRef.current) return;
 
     const paidNum = parseFloat(collectionData.paid_amount || "0");
     if (!paidNum || paidNum <= 0) {
@@ -129,11 +135,12 @@ export default function CustomersPage() {
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       setCollecting(true);
       setCollectError(null);
 
-      const res = await fetch("/api/customers/due-collection", {
+      const res = await safeFetchJson("/api/customers/due-collection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -147,18 +154,16 @@ export default function CustomersPage() {
         }),
       });
 
-      const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         setIsCollectModalOpen(false);
         setCollectCustomer(null);
         toast.success("কাস্টমার বকেয়া সফলভাবে আদায় করা হয়েছে!");
         loadCustomers();
       } else {
-        setCollectError(data.message || "Failed to collect due");
+        setCollectError(res.errorMessage || res.data?.message || "Failed to collect due");
       }
-    } catch (err: any) {
-      setCollectError(err?.message || "Communication error");
     } finally {
+      submitInFlightRef.current = false;
       setCollecting(false);
     }
   };
@@ -166,11 +171,13 @@ export default function CustomersPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!formData.customer_name.trim() || !formData.mobile.trim()) {
       setErrorMsg("Customer name and mobile are required!");
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       setSaving(true);
       setErrorMsg(null);
@@ -180,14 +187,13 @@ export default function CustomersPage() {
         : "/api/customers";
       const method = selectedCustomer ? "PUT" : "POST";
 
-      const res = await fetch(url, {
+      const res = await safeFetchJson(url, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(formData),
       });
 
-      const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         setIsModalOpen(false);
         setSelectedCustomer(null);
         setFormData({
@@ -206,12 +212,10 @@ export default function CustomersPage() {
         setCurrentPage(1);
         loadCustomers();
       } else {
-        setErrorMsg(data.message || "Failed to save customer");
+        setErrorMsg(res.errorMessage || res.data?.message || "Failed to save customer");
       }
-
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Communication error");
     } finally {
+      submitInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -225,24 +229,22 @@ export default function CustomersPage() {
   };
 
   async function confirmDeleteCustomer() {
-    if (!customerToDelete) return;
+    if (!customerToDelete || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setDeleting(true);
     try {
-      const res = await fetch(`/api/customers/${customerToDelete.id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (data.status === "success") {
+      const res = await safeFetchJson(`/api/customers/${customerToDelete.id}`, { method: "DELETE" });
+      if (res.ok && res.data?.status === "success") {
         toast.success("কাস্টমার সফলভাবে মুছে ফেলা হয়েছে!");
         setCustomerToDelete(null);
         setCurrentPage(1);
         loadCustomers();
       } else {
-        toast.error(data.message || "কাস্টমার মুছে ফেলা সম্ভব নয়!", "ত্রুটি");
+        toast.error(res.errorMessage || res.data?.message || "কাস্টমার মুছে ফেলা সম্ভব নয়!", "ত্রুটি");
         setCustomerToDelete(null);
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর: কাস্টমার মুছে ফেলা সম্ভব হয়নি!", "ত্রুটি");
-      setCustomerToDelete(null);
     } finally {
+      submitInFlightRef.current = false;
       setDeleting(false);
     }
   }
@@ -251,7 +253,7 @@ export default function CustomersPage() {
   const displayedCustomers = customers.slice(startIndex, startIndex + pageSize);
   const totalCustomerDue = customers.reduce((sum, c) => sum + c.previous_due_amount, 0);
 
-  if (loading && customers.length === 0) {
+  if (loading && !initialLoaded) {
 
     return <PageSkeleton />;
 
@@ -449,7 +451,7 @@ export default function CustomersPage() {
           <CardSkeleton count={4} />
         ) : customers.length === 0 ? (
           <div className="p-6 text-center text-slate-400 font-bold bg-white dark:bg-[#0f172a] rounded-2xl border border-[#cbd5e1] dark:border-[#334155]">
-            No customers found. Click "+ Add Customer" to create one.
+            No customers found. Click &quot;+ Add Customer&quot; to create one.
           </div>
         ) : (
           displayedCustomers.map((c) => (

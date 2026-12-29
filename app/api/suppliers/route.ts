@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
+import { parseFiniteNonNegative, round2 } from "@/lib/financial-service";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
 // GET: All Suppliers (Newest first, Rule 4.1)
 export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search")?.trim().toLowerCase();
 
@@ -58,10 +62,10 @@ export async function GET(req: NextRequest) {
       status: "success",
       data: formatted,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Suppliers GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load suppliers" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load suppliers") },
       { status: 500 }
     );
   }
@@ -70,16 +74,31 @@ export async function GET(req: NextRequest) {
 // POST: Create Supplier
 export async function POST(req: NextRequest) {
   try {
-    const user = await getAuthUser(req);
-    const fallbackUser = await prisma.users.findFirst({ select: { id: true } });
-    const userId = user?.id || (fallbackUser ? Number(fallbackUser.id) : 7);
+    const authResult = await requireAuth(req, { requiredPermission: "suppliers" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
 
     const body = await req.json();
     const { name, company, mobile, address, email, purchase_payable_amount, status } = body;
 
-    if (!name || !company || !mobile) {
+    if (
+      typeof name !== "string" ||
+      !name.trim() ||
+      typeof company !== "string" ||
+      !company.trim() ||
+      typeof mobile !== "string" ||
+      !mobile.trim()
+    ) {
       return NextResponse.json(
         { status: "fail", message: "Supplier name, company, and mobile number are required" },
+        { status: 400 }
+      );
+    }
+
+    const parsedPayable = parseFiniteNonNegative(purchase_payable_amount, 0);
+    if (parsedPayable === null) {
+      return NextResponse.json(
+        { status: "fail", message: "Opening payable amount must be a valid non-negative number" },
         { status: 400 }
       );
     }
@@ -108,10 +127,10 @@ export async function POST(req: NextRequest) {
         name: name.trim(),
         company: company.trim(),
         mobile: mobile.trim(),
-        address: (address || "").trim(),
-        email: email ? email.trim() : null,
-        purchase_payable_amount: String(purchase_payable_amount || "0"),
-        status: status || "active",
+        address: typeof address === "string" ? address.trim() : "",
+        email: typeof email === "string" && email.trim() ? email.trim() : null,
+        purchase_payable_amount: String(round2(parsedPayable)),
+        status: typeof status === "string" && status.trim() ? status.trim() : "active",
         user_id: BigInt(userId),
       },
     });
@@ -138,10 +157,10 @@ export async function POST(req: NextRequest) {
       },
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Supplier Create Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to create supplier" },
+      { status: "fail", message: getErrorMessage(error, "Failed to create supplier") },
       { status: 500 }
     );
   }

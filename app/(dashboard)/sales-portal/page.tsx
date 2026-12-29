@@ -1,6 +1,7 @@
 "use client";
 
-import { Suspense, useEffect, useState, useRef, useMemo } from "react";
+import { Suspense, useCallback, useEffect, useState, useRef, useMemo, type ComponentProps } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import { useSearchParams } from "next/navigation";
 import { PosGridSkeleton, PosFullSkeleton } from "@/components/ui/table-skeleton";
 import {
@@ -21,6 +22,11 @@ import {
   Fish,
 } from "lucide-react";
 import { usePosStore, CartItem, Customer } from "@/lib/pos-store";
+import {
+  DEFAULT_EGG_TRAY_CAPACITY,
+  getEggUnitMultiplier,
+  resolveEggTrayCapacityValue,
+} from "@/lib/egg-config";
 import { formatBdCurrency } from "@/lib/utils";
 import { ThermalReceiptModal } from "@/components/pos/thermal-receipt";
 import { CustomerModal } from "@/components/pos/customer-modal";
@@ -54,6 +60,7 @@ interface UnifiedEggStock {
   product_id: number;
   product_name: string;
   total_pieces: number;
+  tray_capacity?: number;
   trays: number;
   hali: number;
   sell_price: number;
@@ -89,14 +96,6 @@ function createEmptyManualFishRow(): ManualFishRow {
     unit: "Kg",
     rate: "",
   };
-}
-
-function getEggUnitMultiplier(unit: string): number {
-  const u = (unit || "").toLowerCase();
-  if (u === "hali" || u === "হালি") return 4;
-  if (u === "dozen" || u === "dorjon" || u === "ডজন") return 12;
-  if (u === "tray" || u === "khacha" || u === "খাঁচা") return 30;
-  return 1;
 }
 
 function getUnitBanglaLabel(unit: string): string {
@@ -169,6 +168,8 @@ function SalesPortalContent() {
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [submittingOrder, setSubmittingOrder] = useState(false);
+  const submitInFlightRef = useRef(false);
+  const submitOrderRef = useRef<() => void>(() => {});
 
   // Per-row inline action controls state
   const [rowDrafts, setRowDrafts] = useState<Record<string, RowSaleDraft>>({});
@@ -176,17 +177,25 @@ function SalesPortalContent() {
   // Modals
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
-  const [completedOrder, setCompletedOrder] = useState<any>(null);
+  const [completedOrder, setCompletedOrder] = useState<
+    ComponentProps<typeof ThermalReceiptModal>["receiptData"] | null
+  >(null);
 
   // Sync category tab from ?tab=EGGS|POULTRY|FISH|ALL query parameter
   useEffect(() => {
     const tab = (searchParams.get("tab") || "").toUpperCase();
     if (tab === "EGGS" || tab === "POULTRY" || tab === "FISH" || tab === "ALL") {
-      setSelectedCategory(tab);
+      let active = true;
+      void Promise.resolve().then(() => {
+        if (active) setSelectedCategory(tab);
+      });
+      return () => {
+        active = false;
+      };
     }
   }, [searchParams]);
 
-  const loadInitialData = async () => {
+  const loadInitialData = useCallback(async () => {
     try {
       setLoading(true);
       const [flocksRes, eggsRes, custsRes] = await Promise.all([
@@ -203,8 +212,9 @@ function SalesPortalContent() {
 
       // 1. Chicken Stock (Stage 2 মাঝারি & Stage 3 বড় মুরগি)
       if (flocksJson.status === "success" && Array.isArray(flocksJson.data)) {
-        const sellableFlocks: ChickenStockRow[] = flocksJson.data
-          .map((f: any) => ({
+        type RawChickenStockRow = ChickenStockRow & { current_birds_count?: number | string };
+        const sellableFlocks: ChickenStockRow[] = (flocksJson.data as RawChickenStockRow[])
+          .map((f) => ({
             ...f,
             current_birds: Number(f.current_birds ?? f.current_birds_count ?? 0),
           }))
@@ -216,36 +226,50 @@ function SalesPortalContent() {
       if (eggsJson.status === "success" && eggsJson.data) {
         const unified = eggsJson.data.unified_stock;
         const totalPieces = Number(unified?.total_pieces ?? eggsJson.data.summary?.current_egg_stock_pieces ?? 0);
+        const trayCap = resolveEggTrayCapacityValue(unified?.tray_capacity);
         const sellPrice = Number(unified?.sell_price || 12);
-        const costPrice = Number(unified?.cost_price || 0);
+        const costPrice = Number(unified?.cost_price ?? 0);
         setUnifiedEggStock({
           product_id: Number(unified?.product_id || 0),
-          product_name: unified?.product_name || "ডিম",
+          product_name: unified?.product_name || unified?.name || "ডিম",
           total_pieces: totalPieces,
-          trays: Number(unified?.trays ?? Math.floor(totalPieces / 30)),
-          hali: Number(unified?.hali ?? Math.floor(totalPieces / 4)),
+          tray_capacity: trayCap,
+          trays: Number(unified?.trays ?? Math.floor(totalPieces / trayCap)),
+          hali: Number(unified?.hali ?? unified?.halis ?? Math.floor(totalPieces / 4)),
           sell_price: sellPrice,
           cost_price: costPrice,
           last_collection_date: unified?.last_collection_date || null,
         });
         setEggDraft((prev) => ({
           ...prev,
-          rate: String(Number((sellPrice * getEggUnitMultiplier(prev.unit)).toFixed(2))),
+          rate: String(Number((sellPrice * getEggUnitMultiplier(prev.unit, trayCap)).toFixed(2))),
         }));
       }
 
       // 3. Customers
       if (custsJson.status === "success" && Array.isArray(custsJson.data)) {
-        const formattedCusts: Customer[] = custsJson.data.map((c: any) => ({
+        type RawCustomerDto = {
+          id: number | string;
+          customer_id?: string;
+          customer_name?: string;
+          name?: string;
+          mobile?: string;
+          address_details?: string;
+          address?: string;
+          due_amount?: string | number;
+          previous_due?: string | number;
+          previous_due_amount?: string | number;
+        };
+        const formattedCusts: Customer[] = (custsJson.data as RawCustomerDto[]).map((c) => ({
           id: Number(c.id),
           customer_id: c.customer_id || `CUST-${c.id}`,
           customer_name: c.customer_name || c.name || "Customer",
           mobile: c.mobile || "",
           address_details: c.address_details || c.address || "",
-          previous_due_amount: parseFloat(c.due_amount || c.previous_due || c.previous_due_amount || 0),
+          previous_due_amount: Number(c.due_amount || c.previous_due || c.previous_due_amount || 0),
         }));
         setCustomers(formattedCusts);
-        if (!selectedCustomer && formattedCusts.length > 0) {
+        if (!usePosStore.getState().selectedCustomer && formattedCusts.length > 0) {
           setCustomer(formattedCusts[0]);
         }
       }
@@ -255,11 +279,26 @@ function SalesPortalContent() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [setCustomer, toast]);
 
   useEffect(() => {
-    loadInitialData();
-  }, []);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadInitialData();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadInitialData]);
+
+  const handleReset = useCallback(() => {
+    clearCart();
+    setSearchQuery("");
+    setReturnAdjustment(0);
+    setPaymentAccount("");
+    setTransactionId("");
+    toast.info("বিক্রয় পোর্টাল রিসেট সম্পন্ন হয়েছে");
+  }, [clearCart, setReturnAdjustment, setPaymentAccount, setTransactionId, toast]);
 
   // Keyboard Shortcuts: F2 search, F4 submit, F6 print, Esc reset
   useEffect(() => {
@@ -269,7 +308,7 @@ function SalesPortalContent() {
         searchInputRef.current?.focus();
       } else if (e.key === "F4") {
         e.preventDefault();
-        handleSubmitOrder();
+        submitOrderRef.current();
       } else if (e.key === "F6") {
         e.preventDefault();
         if (completedOrder) {
@@ -285,7 +324,7 @@ function SalesPortalContent() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [cart, selectedCustomer, paidAmount, returnAdjustment, completedOrder, isCustomerModalOpen, isReceiptModalOpen]);
+  }, [completedOrder, isCustomerModalOpen, isReceiptModalOpen, handleReset, toast]);
 
   // Search-filtered Stock Lists
   const filteredChickenStock = useMemo(() => {
@@ -344,7 +383,8 @@ function SalesPortalContent() {
       let nextRate = patch.rate !== undefined ? patch.rate : prev.rate;
       if (patch.unit && patch.unit !== prev.unit && patch.rate === undefined) {
         const basePiece = unifiedEggStock?.sell_price || 12;
-        nextRate = String(Number((basePiece * getEggUnitMultiplier(nextUnit)).toFixed(2)));
+        const trayCap = resolveEggTrayCapacityValue(unifiedEggStock?.tray_capacity);
+        nextRate = String(Number((basePiece * getEggUnitMultiplier(nextUnit, trayCap)).toFixed(2)));
       }
       return { ...prev, ...patch, unit: nextUnit, rate: nextRate };
     });
@@ -421,10 +461,11 @@ function SalesPortalContent() {
       return;
     }
 
-    const reqPieces = Math.round(qty * getEggUnitMultiplier(eggDraft.unit));
+    const eggTrayCap = resolveEggTrayCapacityValue(unifiedEggStock?.tray_capacity);
+    const reqPieces = Math.round(qty * getEggUnitMultiplier(eggDraft.unit, eggTrayCap));
     const alreadyInCartPieces = cart
       .filter((c) => c.stock_source?.source_type === "EGG")
-      .reduce((sum, c) => sum + Math.round(c.quantity * getEggUnitMultiplier(c.unit)), 0);
+      .reduce((sum, c) => sum + Math.round(c.quantity * getEggUnitMultiplier(c.unit, eggTrayCap)), 0);
     const remainingAvail = Math.max(0, unifiedEggStock.total_pieces - alreadyInCartPieces);
 
     if (reqPieces > remainingAvail) {
@@ -435,7 +476,7 @@ function SalesPortalContent() {
       return;
     }
 
-    const basePiecePrice = rate / getEggUnitMultiplier(eggDraft.unit);
+    const basePiecePrice = rate / getEggUnitMultiplier(eggDraft.unit, eggTrayCap);
     const cartKey = `EGG-UNIFIED-${eggDraft.unit}`;
 
     addItem(
@@ -450,6 +491,7 @@ function SalesPortalContent() {
         base_unit: "Piece",
         stock: unifiedEggStock.total_pieces,
         unit: eggDraft.unit,
+        tray_capacity: eggTrayCap || DEFAULT_EGG_TRAY_CAPACITY,
         category: "Eggs",
         line_discount: 0,
         stock_source: {
@@ -539,7 +581,7 @@ function SalesPortalContent() {
     }));
   }, [customers]);
 
-  const handleCustomerChange = (val: any) => {
+  const handleCustomerChange = (val: string | number) => {
     const cust = customers.find((c) => c.id === Number(val));
     if (cust) {
       setCustomer(cust);
@@ -572,16 +614,9 @@ function SalesPortalContent() {
     ];
   };
 
-  const handleReset = () => {
-    clearCart();
-    setSearchQuery("");
-    setReturnAdjustment(0);
-    setPaymentAccount("");
-    setTransactionId("");
-    toast.info("বিক্রয় পোর্টাল রিসেট সম্পন্ন হয়েছে");
-  };
-
   const handleSubmitOrder = async () => {
+    if (submitInFlightRef.current) return;
+
     if (cart.length === 0) {
       toast.error("কার্ট খালি! অনুগ্রহ করে প্রথমে স্টক টেবিল হতে পণ্য যোগ করুন।", "ত্রুটি");
       return;
@@ -592,6 +627,7 @@ function SalesPortalContent() {
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       setSubmittingOrder(true);
 
@@ -665,12 +701,17 @@ function SalesPortalContent() {
       } else {
         toast.error(json.message || "অর্ডার সম্পন্ন করতে ব্যর্থ হয়েছে", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setSubmittingOrder(false);
     }
   };
+
+  useEffect(() => {
+    submitOrderRef.current = handleSubmitOrder;
+  });
 
   const subtotal = getSubTotal();
   const netPayable = getGrandTotal();

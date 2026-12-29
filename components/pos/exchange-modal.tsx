@@ -12,19 +12,37 @@ import {
   User,
   Truck,
   Loader2,
-  DollarSign,
-  Scale,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
 import { usePosStore } from "@/lib/pos-store";
 import { useToast } from "@/components/ui/toast";
 import { CustomSelect, SelectOption } from "@/components/ui/custom-select";
 
+type EggExchangeUnit = "trays" | "halis" | "dozens" | "pieces";
+
+interface InitialCustomerInput {
+  id: number | string;
+  customer_name?: string;
+  name?: string;
+  mobile?: string;
+  previous_due_amount?: string | number | null;
+}
+
+interface ApiSupplierOption {
+  id: number | string;
+  name?: string;
+  company?: string;
+  supplier_name?: string;
+  mobile?: string;
+  phone?: string;
+  purchase_payable_amount?: string | number | null;
+}
+
 interface ExchangeModalProps {
   isOpen: boolean;
   onClose: () => void;
   subTotal?: number;
-  initialCustomers?: any[];
+  initialCustomers?: InitialCustomerInput[];
 }
 
 interface PartyOption {
@@ -35,11 +53,30 @@ interface PartyOption {
   type: "CUSTOMER" | "SUPPLIER";
 }
 
-export function ExchangeModal({ isOpen, onClose, subTotal = 0, initialCustomers }: ExchangeModalProps) {
+function mapCustomersToParties(list?: InitialCustomerInput[]): PartyOption[] {
+  if (!Array.isArray(list)) return [];
+  return list.map((c) => ({
+    id: Number(c.id),
+    name: c.customer_name || c.name || "Unknown",
+    phone: c.mobile || "",
+    dueAmount: parseFloat(String(c.previous_due_amount ?? "0")),
+    type: "CUSTOMER",
+  }));
+}
+
+export function ExchangeModal(props: ExchangeModalProps) {
+  if (!props.isOpen) return null;
+  return <ExchangeModalInner {...props} />;
+}
+
+function ExchangeModalInner({
+  onClose,
+  subTotal = 0,
+  initialCustomers,
+}: ExchangeModalProps) {
   const { toast } = useToast();
   const {
     selectedCustomer,
-    returnAdjustment,
     setReturnAdjustment,
     setExchangeData,
   } = usePosStore();
@@ -47,24 +84,11 @@ export function ExchangeModal({ isOpen, onClose, subTotal = 0, initialCustomers 
   const [saving, setSaving] = useState(false);
   const [loadingParties, setLoadingParties] = useState(false);
   const [partyType, setPartyType] = useState<"CUSTOMER" | "SUPPLIER">("SUPPLIER");
-  const [customers, setCustomers] = useState<PartyOption[]>([]);
+  const [customers, setCustomers] = useState<PartyOption[]>(() =>
+    mapCustomersToParties(initialCustomers)
+  );
   const [suppliers, setSuppliers] = useState<PartyOption[]>([]);
   const [selectedPartyId, setSelectedPartyId] = useState<number | null>(null);
-
-  // Sync initial customers if provided
-  useEffect(() => {
-    if (initialCustomers && Array.isArray(initialCustomers) && initialCustomers.length > 0) {
-      setCustomers(
-        initialCustomers.map((c: any) => ({
-          id: Number(c.id),
-          name: c.customer_name || c.name || "Unknown",
-          phone: c.mobile || "",
-          dueAmount: parseFloat(c.previous_due_amount || "0"),
-          type: "CUSTOMER",
-        }))
-      );
-    }
-  }, [initialCustomers]);
 
   // Feed Side
   const [feedUnit, setFeedUnit] = useState<"bags" | "kg">("bags");
@@ -74,7 +98,7 @@ export function ExchangeModal({ isOpen, onClose, subTotal = 0, initialCustomers 
   // Multi-Settlement Options
   // 1. Egg exchange
   const [eggEnabled, setEggEnabled] = useState<boolean>(true);
-  const [eggUnit, setEggUnit] = useState<"trays" | "halis" | "dozens" | "pieces">("trays");
+  const [eggUnit, setEggUnit] = useState<EggExchangeUnit>("trays");
   const [eggQty, setEggQty] = useState<number>(10);
   const [ratePerEgg, setRatePerEgg] = useState<number>(11.5);
 
@@ -93,11 +117,11 @@ export function ExchangeModal({ isOpen, onClose, subTotal = 0, initialCustomers 
 
   // Load Customers & Suppliers (Live from DB)
   useEffect(() => {
-    if (!isOpen) return;
-
+    let active = true;
     async function loadParties() {
       try {
-        setLoadingParties(true);
+        await Promise.resolve();
+        if (active) setLoadingParties(true);
         const [cRes, sRes] = await Promise.all([
           fetch("/api/customers?limit=100", { cache: "no-store" }),
           fetch("/api/suppliers?limit=100", { cache: "no-store" }),
@@ -105,21 +129,13 @@ export function ExchangeModal({ isOpen, onClose, subTotal = 0, initialCustomers 
         const cJson = await cRes.json();
         const sJson = await sRes.json();
 
-        if (cJson.status === "success" && Array.isArray(cJson.data)) {
-          setCustomers(
-            cJson.data.map((c: any) => ({
-              id: Number(c.id),
-              name: c.customer_name || "Unknown",
-              phone: c.mobile || "",
-              dueAmount: parseFloat(c.previous_due_amount || "0"),
-              type: "CUSTOMER",
-            }))
-          );
+        if (active && cJson.status === "success" && Array.isArray(cJson.data)) {
+          setCustomers(mapCustomersToParties(cJson.data as InitialCustomerInput[]));
         }
 
-        if (sJson.status === "success" && Array.isArray(sJson.data)) {
+        if (active && sJson.status === "success" && Array.isArray(sJson.data)) {
           setSuppliers(
-            sJson.data.map((s: any) => ({
+            (sJson.data as ApiSupplierOption[]).map((s) => ({
               id: Number(s.id),
               name: s.name
                 ? s.company
@@ -127,7 +143,7 @@ export function ExchangeModal({ isOpen, onClose, subTotal = 0, initialCustomers 
                   : s.name
                 : s.company || s.supplier_name || "সরবরাহকারী",
               phone: s.mobile || s.phone || "",
-              dueAmount: parseFloat(s.purchase_payable_amount || "0"),
+              dueAmount: parseFloat(String(s.purchase_payable_amount ?? "0")),
               type: "SUPPLIER",
             }))
           );
@@ -135,19 +151,15 @@ export function ExchangeModal({ isOpen, onClose, subTotal = 0, initialCustomers 
       } catch (err) {
         console.error("Failed to load party list for exchange:", err);
       } finally {
-        setLoadingParties(false);
+        if (active) setLoadingParties(false);
       }
     }
 
-    loadParties();
-  }, [isOpen]);
-
-  // Sync selected customer from POS
-  useEffect(() => {
-    if (selectedCustomer && partyType === "CUSTOMER") {
-      setSelectedPartyId(selectedCustomer.id);
-    }
-  }, [selectedCustomer, partyType]);
+    void loadParties();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Derived egg calculations
   const calculateTotalPieces = () => {
@@ -180,8 +192,6 @@ export function ExchangeModal({ isOpen, onClose, subTotal = 0, initialCustomers 
   // Net remaining
   const baseBill = subTotal > 0 ? subTotal : feedTotalValue;
   const netRemaining = baseBill - totalSettlementValue;
-
-  if (!isOpen) return null;
 
   // Party options for Select
   const activeParties = partyType === "CUSTOMER" ? customers : suppliers;
@@ -265,7 +275,7 @@ export function ExchangeModal({ isOpen, onClose, subTotal = 0, initialCustomers 
       } else {
         toast.error(json.message || "বিনিময় সম্পন্ন করতে ত্রুটি হয়েছে");
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Exchange submission error:", err);
       toast.error("সার্ভার এরর: বিনিময় সম্পন্ন করা যায়নি");
     } finally {
@@ -501,16 +511,18 @@ export function ExchangeModal({ isOpen, onClose, subTotal = 0, initialCustomers 
 
                 {eggEnabled && (
                   <div className="flex items-center gap-1 bg-white dark:bg-slate-800 rounded-lg p-0.5 border border-emerald-200 dark:border-slate-700 text-[10.5px] font-bold">
-                    {[
-                      { id: "trays", label: "খাঁচা (৩০)" },
-                      { id: "halis", label: "হালি (৪)" },
-                      { id: "dozens", label: "ডজন (১২)" },
-                      { id: "pieces", label: "পিস (১)" },
-                    ].map((u) => (
+                    {(
+                      [
+                        { id: "trays", label: "খাঁচা (৩০)" },
+                        { id: "halis", label: "হালি (৪)" },
+                        { id: "dozens", label: "ডজন (১২)" },
+                        { id: "pieces", label: "পিস (১)" },
+                      ] as const
+                    ).map((u) => (
                       <button
                         key={u.id}
                         type="button"
-                        onClick={() => setEggUnit(u.id as any)}
+                        onClick={() => setEggUnit(u.id)}
                         className={`px-2 py-0.5 rounded cursor-pointer ${
                           eggUnit === u.id ? "bg-emerald-700 text-white" : "text-slate-600 dark:text-slate-300"
                         }`}

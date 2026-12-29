@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import {
   Layers,
   Plus,
@@ -9,8 +10,6 @@ import {
   Trash2,
   X,
   Loader2,
-  CheckCircle2,
-  XCircle,
 } from "lucide-react";
 import { CustomSelect, Pagination, DeleteConfirmModal , PageSkeleton } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
@@ -41,7 +40,7 @@ export default function CategoriesPage() {
     status: "active",
   });
 
-  async function loadData() {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch("/api/categories");
@@ -52,11 +51,17 @@ export default function CategoriesPage() {
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadData();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadData]);
 
   function handleOpenCreate() {
     setEditingItem(null);
@@ -100,8 +105,8 @@ export default function CategoriesPage() {
       );
       setCurrentPage(1);
       loadData();
-    } catch (err: any) {
-      setError(err?.message || "An error occurred");
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "An error occurred"));
     } finally {
       setSubmitting(false);
     }

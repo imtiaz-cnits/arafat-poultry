@@ -4,12 +4,13 @@ import {
   getConsolidatedProfitAndLoss,
   getBusinessUnitProfitAndLoss,
 } from "@/lib/accounting-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const authResult = await requireAuth(req);
+    const authResult = await requireAuth(req, { requiredPermission: "reports" });
     if (authResult.errorResponse) {
       return authResult.errorResponse;
     }
@@ -33,10 +34,10 @@ export async function GET(req: NextRequest) {
         cost_transfers_and_allocations: businessUnitsDetail,
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Accounting PnL GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load profit and loss statement" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load profit and loss statement") },
       { status: 500 }
     );
   }

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +11,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const { id } = await params;
     const unit = await prisma.units.findUnique({
       where: { id: BigInt(id) },
@@ -27,8 +30,8 @@ export async function GET(
         user_id: Number(unit.user_id),
       },
     });
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }
 
@@ -37,6 +40,9 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "stock" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const { id } = await params;
     const body = await req.json();
     const { unit_name, status } = body;
@@ -57,10 +63,9 @@ export async function PUT(
     });
 
     try {
-      const authUser = await getAuthUser(req);
       await recordActivity({
         req,
-        userId: authUser?.id,
+        userId,
         action: "UPDATE",
         module: "Units",
         entityId: String(updated.id),
@@ -77,8 +82,8 @@ export async function PUT(
         user_id: Number(updated.user_id),
       },
     });
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }
 
@@ -87,6 +92,12 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req, {
+      requiredRole: ["admin", "manager"],
+      requiredPermission: "stock",
+    });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const { id } = await params;
     const unitId = BigInt(id);
 
@@ -115,10 +126,9 @@ export async function DELETE(
     });
 
     try {
-      const authUser = await getAuthUser(req);
       await recordActivity({
         req,
-        userId: authUser?.id,
+        userId,
         action: "DELETE",
         module: "Units",
         entityId: String(unitId),
@@ -130,7 +140,7 @@ export async function DELETE(
       status: "success",
       message: "Unit deleted successfully",
     });
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }

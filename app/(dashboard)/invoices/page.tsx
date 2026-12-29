@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef, type ComponentProps } from "react";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { safeFetchJson } from "@/lib/client-fetch";
 import {
   Receipt,
   Search,
@@ -10,25 +12,18 @@ import {
   X,
   Loader2,
   Calendar,
-  CheckCircle,
   AlertCircle,
-  Clock,
-  UserCheck,
-  FileText,
-  DollarSign,
-  ArrowRight,
   Truck,
-  RotateCcw,
   Trash2,
-  Pencil,
 } from "lucide-react";
 import Link from "next/link";
 import { formatBdCurrency } from "@/lib/utils";
 import { isProtectedSuperAdmin } from "@/lib/roles";
-import { formatBoxAndPcs, formatTileOrItemQty, formatOrderQty } from "@/lib/tiles-calculator";
+import { formatTileOrItemQty, formatOrderQty } from "@/lib/tiles-calculator";
 import { ThermalReceiptModal } from "@/components/pos/thermal-receipt";
+import { ChallanModal } from "@/components/challan/challan-modal";
 
-import { CustomSelect, Pagination, TableSkeleton, PageSkeleton, DeleteConfirmModal } from "@/components/ui";
+import { CustomSelect, Pagination, PageSkeleton, DeleteConfirmModal } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 
 interface Invoice {
@@ -98,7 +93,10 @@ export default function InvoicesPage() {
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [selectedDeletedInvoice, setSelectedDeletedInvoice] = useState<DeletedInvoice | null>(null);
   const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const submitInFlightRef = useRef(false);
   const [statusFilter, setStatusFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
@@ -112,7 +110,9 @@ export default function InvoicesPage() {
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [isCollectDueOpen, setIsCollectDueOpen] = useState(false);
-  const [thermalReceiptData, setThermalReceiptData] = useState<any | null>(null);
+  const [thermalReceiptData, setThermalReceiptData] = useState<
+    ComponentProps<typeof ThermalReceiptModal>["receiptData"] | null
+  >(null);
 
   // Due collection state
   const [dueCollectData, setDueCollectData] = useState({
@@ -130,13 +130,17 @@ export default function InvoicesPage() {
 
   // Detect Super Admin role (ONLY Super Admin can see Deleted tab)
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem("user");
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (isProtectedSuperAdmin(parsed)) setIsSuperAdmin(true);
-      }
-    } catch {}
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      try {
+        const stored = localStorage.getItem("user");
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (isProtectedSuperAdmin(parsed)) setIsSuperAdmin(true);
+        }
+      } catch {}
+    });
 
     const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
     fetch("/api/users/profile", {
@@ -145,90 +149,109 @@ export default function InvoicesPage() {
     })
       .then((res) => res.json())
       .then((json) => {
-        if (json?.status === "success" && json.data) {
+        if (active && json?.status === "success" && json.data) {
           setIsSuperAdmin(isProtectedSuperAdmin(json.data));
         }
       })
       .catch(() => {});
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const loadDeletedInvoices = async () => {
+  const loadDeletedInvoices = useCallback(async (signal?: AbortSignal) => {
     try {
       setLoadingDeleted(true);
-      const res = await fetch(`/api/invoices?deleted=true&search=${encodeURIComponent(search)}`, {
+      const res = await safeFetchJson(`/api/invoices?deleted=true&search=${encodeURIComponent(debouncedSearch)}`, {
         cache: "no-store",
+        signal,
       });
-      const data = await res.json();
-      if (res.ok && data.status === "success" && Array.isArray(data.data)) {
-        setDeletedInvoices(data.data);
+      if (res.aborted) return;
+      if (res.ok && res.data?.status === "success" && Array.isArray(res.data.data)) {
+        setDeletedInvoices(res.data.data);
       }
-    } catch (err) {
-      console.error(err);
     } finally {
-      setLoadingDeleted(false);
+      if (!signal?.aborted) {
+        setLoadingDeleted(false);
+      }
     }
-  };
+  }, [debouncedSearch]);
 
   useEffect(() => {
-    if (isSuperAdmin) {
-      loadDeletedInvoices();
+    if (!isSuperAdmin) return;
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadDeletedInvoices(controller.signal);
+      }
+    });
+    return () => controller.abort();
+  }, [isSuperAdmin, loadDeletedInvoices]);
+
+  const loadInvoices = useCallback(async (signal?: AbortSignal) => {
+    try {
+      setLoading(true);
+      const res = await safeFetchJson(`/api/invoices?search=${encodeURIComponent(debouncedSearch)}`, {
+        signal,
+      });
+      if (res.aborted) return;
+      if (res.ok && res.data?.status === "success") {
+        setInvoices(res.data.data);
+      }
+    } finally {
+      if (!signal?.aborted) {
+        setLoading(false);
+        setInitialLoaded(true);
+      }
     }
-  }, [isSuperAdmin, search]);
+  }, [debouncedSearch]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadInvoices(controller.signal);
+      }
+    });
+    return () => controller.abort();
+  }, [loadInvoices]);
 
   const handleDeleteInvoice = (inv: Invoice) => {
     setInvoiceToDelete(inv);
   };
 
   const confirmDeleteInvoice = async () => {
-    if (!invoiceToDelete) return;
+    if (!invoiceToDelete || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setIsDeletingInvoice(true);
-      const res = await fetch(`/api/invoices/${invoiceToDelete.id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (res.ok && data.status === "success") {
-        toast.success(data.message || "চালান সফলভাবে মুছে ফেলা হয়েছে!", "সফল");
+      const res = await safeFetchJson(`/api/invoices/${invoiceToDelete.id}`, { method: "DELETE" });
+      if (res.ok && res.data?.status === "success") {
+        toast.success(res.data.message || "চালান সফলভাবে মুছে ফেলা হয়েছে!", "সফল");
         setInvoiceToDelete(null);
         await loadInvoices();
         if (isSuperAdmin) {
           await loadDeletedInvoices();
         }
       } else {
-        toast.error(data.message || "চালান মুছে ফেলা যায়নি", "ব্যর্থ");
+        toast.error(res.errorMessage || res.data?.message || "চালান মুছে ফেলা যায়নি", "ব্যর্থ");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setIsDeletingInvoice(false);
     }
   };
 
-  const loadInvoices = async () => {
-    try {
-      setLoading(true);
-      const res = await fetch(`/api/invoices?search=${encodeURIComponent(search)}`);
-      const data = await res.json();
-      if (data.status === "success") {
-        setInvoices(data.data);
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadInvoices();
-  }, [search]);
-
   // Handle Due Collection Submission
   const handleCollectDue = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedInvoice || !dueCollectData.paid_amount) return;
+    if (!selectedInvoice || !dueCollectData.paid_amount || submitInFlightRef.current) return;
 
+    submitInFlightRef.current = true;
     try {
       setSubmittingDue(true);
-      const res = await fetch("/api/customers/due-collection", {
+      const res = await safeFetchJson("/api/customers/due-collection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -242,18 +265,16 @@ export default function InvoicesPage() {
         }),
       });
 
-      const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         setIsCollectDueOpen(false);
         setSelectedInvoice(null);
         setCurrentPage(1);
         loadInvoices();
       } else {
-        toast.error(data.message || "বকেয়া আদায় ব্যর্থ হয়েছে");
+        toast.error(res.errorMessage || res.data?.message || "বকেয়া আদায় ব্যর্থ হয়েছে");
       }
-    } catch (err) {
-      toast.error("সার্ভার যোগাযোগ ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setSubmittingDue(false);
     }
   };
@@ -291,6 +312,8 @@ export default function InvoicesPage() {
         tile_size: d.tile_size,
         sqft_per_box: d.sqft_per_box,
         grade: d.grade,
+        unit: d.unit,
+        category: d.category,
         quantity: d.quantity,
         price: d.selling_price,
         total: d.line_total,
@@ -387,7 +410,7 @@ export default function InvoicesPage() {
   const totalSalesRevenue = invoices.reduce((sum, inv) => sum + inv.net_payable, 0);
   const totalSalesDue = invoices.reduce((sum, inv) => sum + inv.due_amount, 0);
 
-  if (loading && invoices.length === 0) {
+  if (loading && !initialLoaded) {
 
     return <PageSkeleton />;
 
@@ -1460,6 +1483,19 @@ export default function InvoicesPage() {
         />
       )}
 
+      {isChallanModalOpen && challanOrderId && (
+        <ChallanModal
+          orderId={challanOrderId}
+          isOpen={isChallanModalOpen}
+          onClose={() => {
+            setIsChallanModalOpen(false);
+            setChallanOrderId(null);
+          }}
+          onChallanGenerated={() => {
+            loadInvoices();
+          }}
+        />
+      )}
       
     </div>
   );

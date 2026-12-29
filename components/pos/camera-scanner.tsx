@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Camera, RefreshCw, X, AlertCircle } from "lucide-react";
 import { Html5Qrcode } from "html5-qrcode";
+import { getErrorMessage } from "@/lib/error-utils";
 
 interface CameraScannerProps {
   isOpen: boolean;
@@ -11,20 +12,50 @@ interface CameraScannerProps {
 }
 
 export function CameraScannerModal({ isOpen, onClose, onScanSuccess }: CameraScannerProps) {
+  if (!isOpen) return null;
+  return <CameraScannerInner onClose={onClose} onScanSuccess={onScanSuccess} />;
+}
+
+function CameraScannerInner({
+  onClose,
+  onScanSuccess,
+}: {
+  onClose: () => void;
+  onScanSuccess: (decodedText: string) => void;
+}) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [isStarting, setIsStarting] = useState(false);
+  const [isStarting, setIsStarting] = useState(true);
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const onCloseRef = useRef(onClose);
+  const onScanSuccessRef = useRef(onScanSuccess);
   const scannerContainerId = "pos-camera-qr-reader";
 
   useEffect(() => {
-    if (!isOpen) {
-      cleanupScanner();
-      return;
-    }
+    onCloseRef.current = onClose;
+    onScanSuccessRef.current = onScanSuccess;
+  }, [onClose, onScanSuccess]);
 
+  const cleanupScanner = useCallback(() => {
+    if (scannerRef.current) {
+      if (scannerRef.current.isScanning) {
+        scannerRef.current
+          .stop()
+          .then(() => {
+            scannerRef.current?.clear();
+            scannerRef.current = null;
+          })
+          .catch((err) => {
+            console.error("Error stopping camera:", err);
+            scannerRef.current = null;
+          });
+      } else {
+        scannerRef.current = null;
+      }
+    }
+  }, []);
+
+  useEffect(() => {
     let isMounted = true;
-    setIsStarting(true);
-    setErrorMsg(null);
 
     // Give DOM a frame to render the div
     const timer = setTimeout(async () => {
@@ -45,22 +76,29 @@ export function CameraScannerModal({ isOpen, onClose, onScanSuccess }: CameraSca
             if (isMounted) {
               // Beep sound feedback
               try {
-                const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-                const osc = audioCtx.createOscillator();
-                const gain = audioCtx.createGain();
-                osc.connect(gain);
-                gain.connect(audioCtx.destination);
-                osc.frequency.value = 1000;
-                gain.gain.value = 0.1;
-                osc.start();
-                setTimeout(() => {
-                  osc.stop();
-                  audioCtx.close();
-                }, 100);
+                const win = window as unknown as {
+                  AudioContext?: typeof AudioContext;
+                  webkitAudioContext?: typeof AudioContext;
+                };
+                const AudioCtx = win.AudioContext || win.webkitAudioContext;
+                if (AudioCtx) {
+                  const audioCtx = new AudioCtx();
+                  const osc = audioCtx.createOscillator();
+                  const gain = audioCtx.createGain();
+                  osc.connect(gain);
+                  gain.connect(audioCtx.destination);
+                  osc.frequency.value = 1000;
+                  gain.gain.value = 0.1;
+                  osc.start();
+                  setTimeout(() => {
+                    osc.stop();
+                    audioCtx.close();
+                  }, 100);
+                }
               } catch {}
 
-              onScanSuccess(decodedText.trim());
-              onClose();
+              onScanSuccessRef.current(decodedText.trim());
+              onCloseRef.current();
             }
           },
           () => {
@@ -69,10 +107,12 @@ export function CameraScannerModal({ isOpen, onClose, onScanSuccess }: CameraSca
         );
 
         if (isMounted) setIsStarting(false);
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (isMounted) {
           console.error("Camera scanner error:", err);
-          setErrorMsg(err?.message || "Could not access camera. Please check camera permissions.");
+          setErrorMsg(
+            getErrorMessage(err, "Could not access camera. Please check camera permissions.")
+          );
           setIsStarting(false);
         }
       }
@@ -83,28 +123,7 @@ export function CameraScannerModal({ isOpen, onClose, onScanSuccess }: CameraSca
       clearTimeout(timer);
       cleanupScanner();
     };
-  }, [isOpen]);
-
-  const cleanupScanner = () => {
-    if (scannerRef.current) {
-      if (scannerRef.current.isScanning) {
-        scannerRef.current
-          .stop()
-          .then(() => {
-            scannerRef.current?.clear();
-            scannerRef.current = null;
-          })
-          .catch((err) => {
-            console.error("Error stopping camera:", err);
-            scannerRef.current = null;
-          });
-      } else {
-        scannerRef.current = null;
-      }
-    }
-  };
-
-  if (!isOpen) return null;
+  }, [cleanupScanner]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 backdrop-blur-xs p-4 animate-in fade-in duration-200">

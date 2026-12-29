@@ -209,7 +209,8 @@ export function DashboardSkeleton() {
 /**
  * Universal Page Skeleton (Banner + Search Bar + Table)
  */
-export function PageSkeleton({ title = "তথ্য লোড হচ্ছে..." }: { title?: string }) {
+export function PageSkeleton(props: { title?: string }) {
+  void props;
   return (
     <div className="space-y-4 sm:space-y-5 animate-pulse w-full">
       <div className="h-20 bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex items-center justify-between">

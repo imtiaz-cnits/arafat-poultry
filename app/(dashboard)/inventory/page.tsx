@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { Suspense, useCallback, useEffect, useState, useMemo } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
+import { useSearchParams } from "next/navigation";
 import Image from "next/image";
 import {
   Package,
@@ -17,12 +19,10 @@ import {
   RotateCcw,
   Egg,
   Fish,
-  ShoppingBag,
-  Sparkles,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomSelect } from "@/components/ui/custom-select";
-import { Pagination, TableSkeleton , PageSkeleton } from "@/components/ui";
+import { Pagination, PageSkeleton } from "@/components/ui";
 
 interface UnitBreakdown {
   type: "EGG" | "FEED" | "FISH";
@@ -70,7 +70,7 @@ interface OptionItem {
   category_name?: string;
 }
 
-export default function InventoryPage() {
+function InventoryContent({ initialFilter }: { initialFilter: "all" | "low" | "out" }) {
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [categories, setCategories] = useState<OptionItem[]>([]);
@@ -79,7 +79,7 @@ export default function InventoryPage() {
 
   // Filters
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "low" | "out">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "low" | "out">(initialFilter);
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [selectedBrand, setSelectedBrand] = useState<string>("all");
 
@@ -96,7 +96,7 @@ export default function InventoryPage() {
   const [adjusting, setAdjusting] = useState(false);
   const [adjustError, setAdjustError] = useState("");
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       setLoading(true);
       const [invRes, catRes, brandRes] = await Promise.all([
@@ -122,11 +122,17 @@ export default function InventoryPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadData();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadData]);
 
   const handleOpenAdjust = (item: InventoryItem) => {
     setSelectedItem(item);
@@ -167,8 +173,8 @@ export default function InventoryPage() {
       } else {
         setAdjustError(data.message || "স্টক সমন্বয় সংরক্ষণ ব্যর্থ হয়েছে");
       }
-    } catch (err: any) {
-      setAdjustError(err?.message || "সার্ভার এরর");
+    } catch (err: unknown) {
+      setAdjustError(getErrorMessage(err, "সার্ভার এরর"));
     } finally {
       setAdjusting(false);
     }
@@ -877,5 +883,22 @@ export default function InventoryPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+function InventoryWithParams() {
+  const searchParams = useSearchParams();
+  const filterParam = searchParams.get("filter");
+  const resolvedFilter: "all" | "low" | "out" =
+    filterParam === "out" || filterParam === "low" ? filterParam : "all";
+
+  return <InventoryContent key={resolvedFilter} initialFilter={resolvedFilter} />;
+}
+
+export default function InventoryPage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <InventoryWithParams />
+    </Suspense>
   );
 }

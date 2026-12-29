@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { UserPlus, X, Loader2 } from "lucide-react";
 import { Customer } from "@/lib/pos-store";
+import { getErrorMessage } from "@/lib/error-utils";
 
 interface CustomerModalProps {
   isOpen: boolean;
@@ -67,8 +68,8 @@ export function CustomerModal({ isOpen, onClose, onCustomerCreated }: CustomerMo
           setError(rawMsg);
         }
       }
-    } catch (err: any) {
-      const rawMsg = err?.message || "সার্ভার যোগাযোগে ত্রুটি হয়েছে";
+    } catch (err: unknown) {
+      const rawMsg = getErrorMessage(err, "সার্ভার যোগাযোগে ত্রুটি হয়েছে");
       if (rawMsg.includes("Can't reach database server") || rawMsg.includes("database server")) {
         setError("ডাটাবেস সার্ভার চালু নেই। অনুগ্রহ করে Laragon / MySQL চালু আছে কিনা নিশ্চিত করুন।");
       } else {

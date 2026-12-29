@@ -2,22 +2,41 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { verifyPassword, signToken } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { email, password } = body;
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json(
+        { status: "fail", message: "Invalid JSON request body" },
+        { status: 400 }
+      );
+    }
 
-    if (!email || !password) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
       return NextResponse.json(
         { status: "fail", message: "Email and password are required" },
         { status: 400 }
       );
     }
 
+    const { email, password } = body as { email?: unknown; password?: unknown };
+
+    if (typeof email !== "string" || typeof password !== "string" || !email.trim() || !password) {
+      return NextResponse.json(
+        { status: "fail", message: "Email and password are required" },
+        { status: 400 }
+      );
+    }
+
+    const identifier = email.trim();
+
     const user = await prisma.users.findFirst({
       where: {
-        OR: [{ email: email.trim() }, { mobile: email.trim() }],
+        OR: [{ email: identifier }, { mobile: identifier }],
       },
     });
 
@@ -50,16 +69,26 @@ export async function POST(req: NextRequest) {
       role: user.role,
     });
 
-    const permissions = user.permissions ? JSON.parse(user.permissions) : null;
+    let permissions: Record<string, boolean> | null = null;
+    if (user.permissions) {
+      try {
+        const parsed = JSON.parse(user.permissions);
+        permissions = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+      } catch {
+        permissions = null;
+      }
+    }
 
     // Record login activity in audit logs
-    await recordActivity({
-      req,
-      userId: user.id,
-      action: "LOGIN",
-      module: "Auth & Sessions",
-      description: `User "${user.name}" (${user.email || user.mobile}) logged in successfully with role "${user.role}"`,
-    });
+    try {
+      await recordActivity({
+        req,
+        userId: user.id,
+        action: "LOGIN",
+        module: "Auth & Sessions",
+        description: `User "${user.name}" (${user.email || user.mobile}) logged in successfully with role "${user.role}"`,
+      });
+    } catch {}
 
     const response = NextResponse.json({
       status: "success",
@@ -89,10 +118,10 @@ export async function POST(req: NextRequest) {
     });
 
     return response;
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Login Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Internal server error" },
+      { status: "fail", message: getErrorMessage(error, "Internal server error") },
       { status: 500 }
     );
   }

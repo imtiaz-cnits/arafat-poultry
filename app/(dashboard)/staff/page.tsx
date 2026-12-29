@@ -2,14 +2,15 @@
 
 import Link from "next/link";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { safeFetchJson } from "@/lib/client-fetch";
 import {
   Users,
   Plus,
   Search,
   Phone,
   Mail,
-  Shield,
   Edit2,
   Trash2,
   X,
@@ -19,7 +20,6 @@ import {
   Banknote,
   DollarSign,
   UserCheck,
-  Calendar,
   ArrowLeft,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
@@ -51,7 +51,10 @@ export default function StaffPage() {
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [expenseTypes, setExpenseTypes] = useState<ExpenseType[]>([]);
   const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const submitInFlightRef = useRef(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -87,39 +90,53 @@ export default function StaffPage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const loadData = async () => {
+  const loadExpenseTypes = useCallback(async (signal?: AbortSignal) => {
+    const typesRes = await safeFetchJson("/api/expense-types", { signal });
+    if (typesRes.aborted) return;
+    if (typesRes.ok && typesRes.data?.status === "success") {
+      setExpenseTypes(typesRes.data.data);
+    }
+  }, []);
+
+  const loadData = useCallback(async (signal?: AbortSignal) => {
     try {
       setLoading(true);
-      const url = search
-        ? `/api/staff?search=${encodeURIComponent(search)}`
+      const url = debouncedSearch
+        ? `/api/staff?search=${encodeURIComponent(debouncedSearch)}`
         : "/api/staff";
 
-      const [staffRes, typesRes] = await Promise.all([
-        fetch(url),
-        fetch("/api/expense-types"),
-      ]);
-
-      const [staffData, typesData] = await Promise.all([
-        staffRes.json(),
-        typesRes.json(),
-      ]);
-
-      if (staffData.status === "success") {
-        setStaffList(staffData.data);
+      const staffRes = await safeFetchJson(url, { signal });
+      if (staffRes.aborted) return;
+      if (staffRes.ok && staffRes.data?.status === "success") {
+        setStaffList(staffRes.data.data);
       }
-      if (typesData.status === "success") {
-        setExpenseTypes(typesData.data);
-      }
-    } catch (err) {
-      console.error("Failed to load staff list", err);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+        setInitialLoaded(true);
+      }
     }
-  };
+  }, [debouncedSearch]);
 
   useEffect(() => {
-    loadData();
-  }, [search]);
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadExpenseTypes(controller.signal);
+      }
+    });
+    return () => controller.abort();
+  }, [loadExpenseTypes]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadData(controller.signal);
+      }
+    });
+    return () => controller.abort();
+  }, [loadData]);
 
   // Handle Staff Modal
   const handleOpenAdd = () => {
@@ -152,11 +169,13 @@ export default function StaffPage() {
 
   const handleSubmitStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!formData.name.trim() || !formData.mobile.trim()) {
       setErrorMsg("Staff name and mobile number are required!");
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       setSaving(true);
       setErrorMsg(null);
@@ -164,14 +183,13 @@ export default function StaffPage() {
       const url = selectedStaff ? `/api/staff/${selectedStaff.id}` : "/api/staff";
       const method = selectedStaff ? "PUT" : "POST";
 
-      const res = await fetch(url, {
+      const res = await safeFetchJson(url, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(formData),
       });
 
-      const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         setIsModalOpen(false);
         toast.success(
           selectedStaff
@@ -181,11 +199,10 @@ export default function StaffPage() {
         setCurrentPage(1);
         loadData();
       } else {
-        setErrorMsg(data.message || "Operation failed");
+        setErrorMsg(res.errorMessage || res.data?.message || "Operation failed");
       }
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Communication error");
     } finally {
+      submitInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -200,23 +217,22 @@ export default function StaffPage() {
   };
 
   const confirmDeleteStaff = async () => {
-    if (!staffToDelete) return;
+    if (!staffToDelete || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setIsDeleting(true);
     setDeleteError(null);
     try {
-      const res = await fetch(`/api/staff/${staffToDelete.id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (res.ok && data.status === "success") {
+      const res = await safeFetchJson(`/api/staff/${staffToDelete.id}`, { method: "DELETE" });
+      if (res.ok && res.data?.status === "success") {
         toast.success("Staff member removed successfully!");
         setStaffToDelete(null);
         setCurrentPage(1);
         loadData();
       } else {
-        setDeleteError(data.message || "Failed to remove staff");
+        setDeleteError(res.errorMessage || res.data?.message || "Failed to remove staff");
       }
-    } catch (err: any) {
-      setDeleteError(err?.message || "Communication error removing staff");
     } finally {
+      submitInFlightRef.current = false;
       setIsDeleting(false);
     }
   };
@@ -246,16 +262,18 @@ export default function StaffPage() {
 
   const handleSubmitPayout = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!payoutData.expense_type_id || !payoutData.expense_amount) {
       setPayoutError("Please enter amount and category!");
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       setSavingPayout(true);
       setPayoutError(null);
 
-      const res = await fetch("/api/expenses", {
+      const res = await safeFetchJson("/api/expenses", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -268,18 +286,16 @@ export default function StaffPage() {
         }),
       });
 
-      const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         setIsPayoutModalOpen(false);
         toast.success("Salary payout disbursed successfully!");
         setCurrentPage(1);
         loadData();
       } else {
-        setPayoutError(data.message || "Failed to disburse salary");
+        setPayoutError(res.errorMessage || res.data?.message || "Failed to disburse salary");
       }
-    } catch (err: any) {
-      setPayoutError(err?.message || "Communication error");
     } finally {
+      submitInFlightRef.current = false;
       setSavingPayout(false);
     }
   };
@@ -295,7 +311,7 @@ export default function StaffPage() {
     0
   );
 
-  if (loading && staffList.length === 0) {
+  if (loading && !initialLoaded) {
 
     return <PageSkeleton />;
 
@@ -423,7 +439,7 @@ export default function StaffPage() {
               ) : staffList.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="text-center text-slate-400 font-bold p-[10px]">
-                    No staff members found. Click "+ Add New Staff" to register one.
+                    No staff members found. Click &quot;+ Add New Staff&quot; to register one.
                   </td>
                 </tr>
               ) : (

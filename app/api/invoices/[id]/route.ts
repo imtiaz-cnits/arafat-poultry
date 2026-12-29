@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 import { requireAuth } from "@/lib/auth";
-import { getAccountByPaymentMethod } from "@/lib/financial-service";
+import { getAccountByPaymentMethod, parsePositiveIntId, round2 } from "@/lib/financial-service";
 import { logAudit, recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -12,8 +13,16 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "memo" });
+    if (authResult.errorResponse) {
+      return authResult.errorResponse;
+    }
+
     const { id } = await params;
-    const orderId = BigInt(id);
+    const orderId = parsePositiveIntId(id);
+    if (!orderId) {
+      return NextResponse.json({ status: "fail", message: "Invalid invoice ID" }, { status: 400 });
+    }
 
     const order = await prisma.orders.findUnique({
       where: { id: orderId },
@@ -137,8 +146,8 @@ export async function GET(
         })),
       },
     });
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }
 
@@ -147,113 +156,118 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const authResult = await requireAuth(req);
+    const authResult = await requireAuth(req, { requiredRole: "admin" });
     if (authResult.errorResponse) {
       return authResult.errorResponse;
     }
 
     const { id } = await params;
-    const orderId = BigInt(id);
-
-    const order = await prisma.orders.findUnique({
-      where: { id: orderId },
-      include: {
-        customers: true,
-        users: { select: { name: true, email: true } },
-        order_details: {
-          include: {
-            products: {
-              include: {
-                units: true,
-                categories: true,
-              },
-            },
-          },
-        },
-        order_payment_details: true,
-        product_returns: true,
-        challans: true,
-      },
-    });
-
-    if (!order) {
+    const orderId = parsePositiveIntId(id);
+    if (!orderId) {
       return NextResponse.json(
-        { status: "fail", message: "ইনভয়েস বা চালানটি পাওয়া যায়নি।" },
-        { status: 404 }
+        { status: "fail", message: "Invalid invoice ID" },
+        { status: 400 }
       );
     }
 
-    const orderNo = order.order_no || `ORD-${order.id}`;
-    const subTotal = Number(order.sub_total || 0);
-    const delivery = Number(order.delivery_charge || 0);
-    const discount = Number(order.discount_amount || 0);
-    const returnAdj = Number(order.return_adjustment_amount || 0);
-    const netPayable = Math.max(0, Number((subTotal + delivery - (discount + returnAdj)).toFixed(2)));
-    const totalPaid = Number(order.paid_amount || 0);
-    const dueAmount = Number(order.due_amount || 0);
-
-    const paymentMethod =
-      order.order_payment_details.length > 0
-        ? order.order_payment_details[0].payment_method || "Cash"
-        : "Cash";
-    const paymentStatus =
-      dueAmount <= 0 ? "Paid" : totalPaid > 0 ? "Partial Paid" : "Due";
-
-    const totalItems = order.order_details.reduce(
-      (sum, item) => sum + parseFloat(item.quantity || "0"),
-      0
-    );
-
-    // Capture full immutable snapshot BEFORE deleting (for Super Admin Deleted Invoices archive)
-    const deletedSnapshot = {
-      id: Number(order.id),
-      order_no: orderNo,
-      invoice_date: order.invoice_date ? order.invoice_date.toISOString().split("T")[0] : null,
-      created_at: order.created_at ? order.created_at.toISOString() : null,
-      deleted_at: new Date().toISOString(),
-      deleted_by_id: Number(authResult.user.id),
-      deleted_by_name: authResult.user.name || "Admin",
-      deleted_by_role: authResult.user.role || "admin",
-      customer_id: order.customer_id ? Number(order.customer_id) : null,
-      customer_name: order.customers?.customer_name || "Walk-in Customer",
-      customer_mobile: order.customers?.mobile || "",
-      customer_address: order.customers?.address_details || "",
-      cashier: order.users?.name || "Admin",
-      sub_total: subTotal,
-      delivery_charge: delivery,
-      discount_amount: discount,
-      return_adjustment_amount: returnAdj,
-      net_payable: netPayable,
-      paid_amount: totalPaid,
-      due_amount: dueAmount,
-      payment_method: paymentMethod,
-      payment_status: paymentStatus,
-      total_items: totalItems,
-      order_note: order.order_note || null,
-      details: order.order_details.map((d) => ({
-        id: Number(d.id),
-        product_id: Number(d.product_id),
-        product_name: d.products?.product_name || "N/A",
-        category: d.products?.categories?.category_name || null,
-        surface_finish: d.products?.surface_finish || null,
-        quantity: parseFloat(d.quantity || "0"),
-        price: parseFloat(d.price || "0"),
-        selling_price: parseFloat(d.selling_price || "0"),
-        unit: d.products?.units?.unit_name || "Pcs",
-        line_total: Number((parseFloat(d.selling_price || "0") * parseFloat(d.quantity || "0")).toFixed(2)),
-      })),
-      payments: order.order_payment_details.map((p) => ({
-        id: Number(p.id),
-        paid_amount: Number(p.paid_amount || 0),
-        payment_method: p.payment_method || "Cash",
-        payment_status: p.payment_status || "Paid",
-        transaction_id: p.transaction_id || null,
-        date: p.due_collection_date || null,
-      })),
-    };
-
     // Full Atomic Reversal across Stock, Flocks, Eggs, Fish, Customer Ledger, Customer Due & Financial Accounts
-    await prisma.$transaction(async (tx) => {
+    const deleteOutcome = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+
+      const order = await tx.orders.findUnique({
+        where: { id: orderId },
+        include: {
+          customers: true,
+          users: { select: { name: true, email: true } },
+          order_details: {
+            include: {
+              products: {
+                include: {
+                  units: true,
+                  categories: true,
+                },
+              },
+            },
+          },
+          order_payment_details: true,
+          product_returns: true,
+          challans: true,
+        },
+      });
+
+      if (!order) {
+        return { notFound: true as const };
+      }
+
+      const orderNo = order.order_no || `ORD-${order.id}`;
+      const subTotal = Number(order.sub_total || 0);
+      const delivery = Number(order.delivery_charge || 0);
+      const discount = Number(order.discount_amount || 0);
+      const returnAdj = Number(order.return_adjustment_amount || 0);
+      const netPayable = Math.max(0, round2(subTotal + delivery - (discount + returnAdj)));
+      const totalPaid = Number(order.paid_amount || 0);
+      const dueAmount = Number(order.due_amount || 0);
+
+      const paymentMethod =
+        order.order_payment_details.length > 0
+          ? order.order_payment_details[0].payment_method || "Cash"
+          : "Cash";
+      const paymentStatus =
+        dueAmount <= 0 ? "Paid" : totalPaid > 0 ? "Partial Paid" : "Due";
+
+      const totalItems = order.order_details.reduce(
+        (sum, item) => sum + parseFloat(item.quantity || "0"),
+        0
+      );
+
+      // Capture full immutable snapshot BEFORE deleting (for Super Admin Deleted Invoices archive)
+      const deletedSnapshot = {
+        id: Number(order.id),
+        order_no: orderNo,
+        invoice_date: order.invoice_date ? order.invoice_date.toISOString().split("T")[0] : null,
+        created_at: order.created_at ? order.created_at.toISOString() : null,
+        deleted_at: new Date().toISOString(),
+        deleted_by_id: Number(authResult.user.id),
+        deleted_by_name: authResult.user.name || "Admin",
+        deleted_by_role: authResult.user.role || "admin",
+        customer_id: order.customer_id ? Number(order.customer_id) : null,
+        customer_name: order.customers?.customer_name || "Walk-in Customer",
+        customer_mobile: order.customers?.mobile || "",
+        customer_address: order.customers?.address_details || "",
+        cashier: order.users?.name || "Admin",
+        sub_total: subTotal,
+        delivery_charge: delivery,
+        discount_amount: discount,
+        return_adjustment_amount: returnAdj,
+        net_payable: netPayable,
+        paid_amount: totalPaid,
+        due_amount: dueAmount,
+        payment_method: paymentMethod,
+        payment_status: paymentStatus,
+        total_items: totalItems,
+        order_note: order.order_note || null,
+        details: order.order_details.map((d) => ({
+          id: Number(d.id),
+          product_id: Number(d.product_id),
+          product_name: d.products?.product_name || "N/A",
+          category: d.products?.categories?.category_name || null,
+          surface_finish: d.products?.surface_finish || null,
+          quantity: parseFloat(d.quantity || "0"),
+          price: parseFloat(d.price || "0"),
+          selling_price: parseFloat(d.selling_price || "0"),
+          unit: d.products?.units?.unit_name || "Pcs",
+          line_total: round2((parseFloat(d.selling_price || "0") || 0) * (parseFloat(d.quantity || "0") || 0)),
+        })),
+        payments: order.order_payment_details.map((p) => ({
+          id: Number(p.id),
+          paid_amount: Number(p.paid_amount || 0),
+          payment_method: p.payment_method || "Cash",
+          payment_status: p.payment_status || "Paid",
+          transaction_id: p.transaction_id || null,
+          date: p.due_collection_date || null,
+        })),
+      };
+
       // Load all SALE_OUTWARD stock movements linked to this order for exact unit/stock restoration
       const orderStockMovements = await tx.stock_movements.findMany({
         where: {
@@ -274,38 +288,41 @@ export async function DELETE(
         returnedQtyByProduct.set(pid, (returnedQtyByProduct.get(pid) || 0) + rQty);
       }
 
-      // 1. Restore Stock & Farm Inventory per Order Line Item
+      // 1. Restore Stock & Farm Inventory per Order Line Item (with row locks)
       const restoredEggProductIds = new Set<number>();
+      const consumedMovementIds = new Set<bigint>();
+
       for (const d of order.order_details) {
-        if (d.stock_lifecycle_state && d.stock_lifecycle_state !== "DEDUCTED_AT_INVOICE") {
+        if (d.stock_lifecycle_state === "PENDING_CHALLAN") {
           continue;
         }
         const prodId = Number(d.product_id);
-        const prod = await tx.products.findUnique({
-          where: { id: d.product_id },
-          select: { id: true, quantity: true, surface_finish: true },
-        });
+        const lockedProdRows = await tx.$queryRaw<
+          Array<{ id: bigint; quantity: string | null; surface_finish: string | null }>
+        >`SELECT id, quantity, surface_finish FROM products WHERE id = ${d.product_id} FOR UPDATE`;
+        const prod = lockedProdRows[0];
         if (!prod) continue;
 
         const sf = prod.surface_finish || "";
         const rawLineQty = parseFloat(String(d.quantity || "0")) || 0;
-        const alreadyReturned = returnedQtyByProduct.get(prodId) || 0;
+        const remainingReturnOffset = returnedQtyByProduct.get(prodId) || 0;
 
         // Find matching stock_movement(s) for this product & order
         const matchingMoves = orderStockMovements.filter(
-          (m) => Number(m.product_id) === prodId
+          (m) => Number(m.product_id) === prodId && !consumedMovementIds.has(m.id)
         );
 
         // Case A: Unified Egg Stock (avoid double-counting dual movements)
         if (sf === "EGG_UNIFIED" || sf.startsWith("EGG_GRADE:") || sf === "EGG_BROKEN") {
-          // deductUnifiedEggStock records a movement with note "বিক্রয় মেমো #..." OR POS Sale Order movement
           const primaryEggMove =
             matchingMoves.find((m) => (m.note || "").includes("বিক্রয় মেমো")) ||
             matchingMoves[0];
+          if (primaryEggMove) consumedMovementIds.add(primaryEggMove.id);
           const piecesSold = primaryEggMove
             ? Number(primaryEggMove.quantity || 0)
             : rawLineQty;
-          const netRestore = Math.max(0, piecesSold - alreadyReturned);
+          const netRestore = Math.max(0, piecesSold - remainingReturnOffset);
+          returnedQtyByProduct.set(prodId, Math.max(0, remainingReturnOffset - piecesSold));
           if (netRestore > 0 && !restoredEggProductIds.has(prodId)) {
             const curQty = parseFloat(prod.quantity || "0") || 0;
             await tx.products.update({
@@ -321,12 +338,18 @@ export async function DELETE(
         if (sf.startsWith("FLOCK:")) {
           const fidStr = sf.slice(6).trim();
           const moveWithTag = matchingMoves.find((m) => /\[SOLD_PCS:(\d+)\]/.test(m.note || ""));
+          if (moveWithTag) consumedMovementIds.add(moveWithTag.id);
           const pcsMatch = moveWithTag?.note?.match(/\[SOLD_PCS:(\d+)\]/);
           const birdsSold = pcsMatch ? parseInt(pcsMatch[1], 10) : Math.round(rawLineQty);
-          const netBirdsRestore = Math.max(0, birdsSold - Math.round(alreadyReturned));
+          const netBirdsRestore = Math.max(0, birdsSold - Math.round(remainingReturnOffset));
+          returnedQtyByProduct.set(prodId, Math.max(0, remainingReturnOffset - birdsSold));
 
           if (fidStr && !isNaN(Number(fidStr)) && netBirdsRestore > 0) {
-            const flock = await tx.poultry_flocks.findUnique({ where: { id: BigInt(fidStr) } });
+            const fid = BigInt(fidStr);
+            const lockedFlock = await tx.$queryRaw<
+              Array<{ id: bigint; current_birds_count: number }>
+            >`SELECT id, current_birds_count FROM poultry_flocks WHERE id = ${fid} FOR UPDATE`;
+            const flock = lockedFlock[0];
             if (flock) {
               const restoredBirds = flock.current_birds_count + netBirdsRestore;
               await tx.poultry_flocks.update({
@@ -348,11 +371,11 @@ export async function DELETE(
         }
 
         // Case D: Standard Product (Feed, Medicine, General Stock)
-        const moveQty =
-          matchingMoves.length > 0
-            ? Number(matchingMoves[0].quantity || 0)
-            : rawLineQty;
-        const netRestore = Math.max(0, Number((moveQty - alreadyReturned).toFixed(3)));
+        const nextMove = matchingMoves[0];
+        if (nextMove) consumedMovementIds.add(nextMove.id);
+        const moveQty = nextMove ? Number(nextMove.quantity || 0) : rawLineQty;
+        const netRestore = Math.max(0, Number((moveQty - remainingReturnOffset).toFixed(3)));
+        returnedQtyByProduct.set(prodId, Math.max(0, remainingReturnOffset - moveQty));
         if (netRestore > 0) {
           const curQty = parseFloat(prod.quantity || "0") || 0;
           await tx.products.update({
@@ -374,8 +397,19 @@ export async function DELETE(
       for (const fh of linkedHarvests) {
         const isManualFish = Boolean(fh.note && fh.note.includes("[FISH_SALE_META:"));
         if (!isManualFish) {
-          const batch = await tx.fish_batches.findUnique({ where: { id: fh.batch_id } });
+          const lockedBatch = await tx.$queryRaw<
+            Array<{
+              id: bigint;
+              current_fish_count: number;
+              total_harvested_kg: string | number;
+              total_harvested_cost: string | number;
+              latest_avg_weight_g: string | number | null;
+              total_harvested_count: number;
+            }>
+          >`SELECT id, current_fish_count, total_harvested_kg, total_harvested_cost, latest_avg_weight_g, total_harvested_count FROM fish_batches WHERE id = ${fh.batch_id} FOR UPDATE`;
+          const batch = lockedBatch[0];
           if (batch) {
+            await tx.$queryRaw`SELECT id FROM products WHERE id = ${fh.product_id} FOR UPDATE`;
             const restoredCount = batch.current_fish_count + fh.fish_count;
             const restoredHarvestedKg = Math.max(
               0,
@@ -435,13 +469,19 @@ export async function DELETE(
       const exclusiveDueCollectionIds: bigint[] = [];
 
       for (const ft of linkedFinTxns) {
-        const amt = Number(ft.amount || 0);
+        const amt = round2(Number(ft.amount || 0));
         if (amt > 0 && ft.transaction_type === "INFLOW") {
-          await tx.financial_accounts.update({
-            where: { id: ft.account_id },
-            data: { balance: { decrement: new Prisma.Decimal(amt.toFixed(2)) } },
-          });
-          reversedFinancialTotal += amt;
+          const lockedAcc = await tx.$queryRaw<
+            Array<{ id: bigint; balance: string | number }>
+          >`SELECT id, balance FROM financial_accounts WHERE id = ${ft.account_id} FOR UPDATE`;
+          if (lockedAcc[0]) {
+            const nextBal = round2(Number(lockedAcc[0].balance || 0) - amt);
+            await tx.financial_accounts.update({
+              where: { id: ft.account_id },
+              data: { balance: new Prisma.Decimal(nextBal.toFixed(2)) },
+            });
+          }
+          reversedFinancialTotal = round2(reversedFinancialTotal + amt);
         }
         if (ft.reference_type === "DUE_COLLECTION" && ft.reference_id) {
           exclusiveDueCollectionIds.push(ft.reference_id);
@@ -451,23 +491,30 @@ export async function DELETE(
 
       // Fallback: if legacy order had paid_amount > 0 without a financial_transactions row
       if (linkedFinTxns.length === 0 && totalPaid > 0) {
-        try {
-          const fallbackAcc = await getAccountByPaymentMethod(paymentMethod, tx);
-          if (fallbackAcc) {
+        const fallbackAcc = await getAccountByPaymentMethod(paymentMethod, tx);
+        if (fallbackAcc) {
+          const lockedAcc = await tx.$queryRaw<
+            Array<{ id: bigint; balance: string | number }>
+          >`SELECT id, balance FROM financial_accounts WHERE id = ${fallbackAcc.id} FOR UPDATE`;
+          if (lockedAcc[0]) {
+            const nextBal = round2(Number(lockedAcc[0].balance || 0) - round2(totalPaid));
             await tx.financial_accounts.update({
               where: { id: fallbackAcc.id },
-              data: { balance: { decrement: new Prisma.Decimal(totalPaid.toFixed(2)) } },
+              data: { balance: new Prisma.Decimal(nextBal.toFixed(2)) },
             });
           }
-        } catch {}
+        }
       }
 
       // 5. Revert Customer Due Balance & Clean up Customer Party Ledger Entries
       if (order.customer_id) {
-        const customer = await tx.customers.findUnique({ where: { id: order.customer_id } });
+        const lockedCust = await tx.$queryRaw<
+          Array<{ id: bigint; previous_due_amount: string | null }>
+        >`SELECT id, previous_due_amount FROM customers WHERE id = ${order.customer_id} FOR UPDATE`;
+        const customer = lockedCust[0];
         if (customer && dueAmount > 0) {
           const currentDue = parseFloat(customer.previous_due_amount || "0") || 0;
-          const newDue = Number(Math.max(0, currentDue - dueAmount).toFixed(2));
+          const newDue = round2(Math.max(0, currentDue - dueAmount));
           await tx.customers.update({
             where: { id: order.customer_id },
             data: { previous_due_amount: newDue.toFixed(2) },
@@ -528,28 +575,35 @@ export async function DELETE(
         tx
       );
 
-      try {
-        await recordActivity({
-          req,
-          userId: authResult.user.id,
-          action: "DELETE",
-          module: "Sales & Invoicing",
-          entityId: orderNo,
-          description: `Deleted invoice #${orderNo} (${deletedSnapshot.customer_name}, ৳${netPayable}) and reversed stock, customer ledger & accounts`,
-          tx,
-        });
-      } catch {}
+      await recordActivity({
+        req,
+        userId: authResult.user.id,
+        action: "DELETE",
+        module: "Sales & Invoicing",
+        entityId: orderNo,
+        description: `Deleted invoice #${orderNo} (${deletedSnapshot.customer_name}, ৳${netPayable}) and reversed stock, customer ledger & accounts`,
+        tx,
+      });
+
+      return { notFound: false as const };
     });
+
+    if (deleteOutcome.notFound) {
+      return NextResponse.json(
+        { status: "fail", message: "ইনভয়েস বা চালানটি পাওয়া যায়নি।" },
+        { status: 404 }
+      );
+    }
 
     return NextResponse.json({
       status: "success",
       message:
         "চালানটি সফলভাবে মুছে ফেলা হয়েছে এবং সংশ্লিষ্ট সকল পণ্য স্টক, কাস্টমার লেজার ও টাকার হিসাব স্বয়ংক্রিয়ভাবে সমন্বয় করা হয়েছে।",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Invoice DELETE Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "চালান মুছে ফেলতে ব্যর্থ হয়েছে" },
+      { status: "fail", message: getErrorMessage(error, "চালান মুছে ফেলতে ব্যর্থ হয়েছে") },
       { status: 500 }
     );
   }

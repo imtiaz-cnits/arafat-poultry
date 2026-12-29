@@ -4,13 +4,27 @@ import { calculateAgeInMonthsAndDays, calculateDailyFeedRequirementKg } from "@/
 import { generateFlockCode } from "@/lib/transaction-service";
 import { logAudit } from "@/lib/audit-service";
 import { recordPartyTransaction } from "@/lib/party-ledger-service";
-import { recordFinancialTransaction, getAccountByPaymentMethod } from "@/lib/financial-service";
+import {
+  recordFinancialTransaction,
+  getAccountByPaymentMethod,
+  round2,
+  parsePositiveIntId,
+  parseFinitePositive,
+  toDhakaDateColumn,
+  toDhakaDateString,
+} from "@/lib/financial-service";
 import { recordStockMovement } from "@/lib/stock-service";
 import {
   getStageAgeConfig,
   DEFAULT_STAGE_AGE_CONFIG,
   StageAgeConfig,
 } from "@/lib/age-stage-config";
+
+function makePoultryDomainError(message: string, statusCode: number): Error {
+  const err = new Error(message) as Error & { statusCode?: number };
+  err.statusCode = statusCode;
+  return err;
+}
 
 export interface CreateFlockParams {
   shedName: string;
@@ -256,27 +270,40 @@ export async function recordFlockPurchase(params: RecordFlockPurchaseParams) {
 }
 
 /**
- * 3. Record Flock Mortality
- * Atomically decreases current live bird count.
- * Creates audit log and records movement.
+ * 3. Record Flock Mortality atomically with FOR UPDATE lock + linked FLOCK product sync
  */
 export async function recordFlockMortality(params: RecordFlockMortalityParams) {
-  const fId = BigInt(params.flockId);
-  const deadCount = Math.max(0, Math.floor(Number(params.mortalityCount || 0)));
-  const mortDate = params.date || new Date();
-
-  if (deadCount <= 0) {
-    throw new Error("মৃত মুরগির সংখ্যা অবশ্যই ০-এর বেশি হতে হবে");
+  const fId = parsePositiveIntId(params.flockId);
+  const rawDead = parseFinitePositive(params.mortalityCount);
+  if (!fId) {
+    throw makePoultryDomainError("সঠিক ফ্লক আইডি প্রদান করুন", 400);
   }
+  if (rawDead === null || !Number.isInteger(rawDead) || rawDead <= 0) {
+    throw makePoultryDomainError("মৃত মুরগির সংখ্যা অবশ্যই ০-এর বেশি পূর্ণ সংখ্যা হতে হবে", 400);
+  }
+  const deadCount = Math.floor(rawDead);
+  const mortDateCol = toDhakaDateColumn(params.date);
 
   return prisma.$transaction(async (tx) => {
-    // 1. Fetch flock with FOR UPDATE lock
-    const flock = await tx.poultry_flocks.findUnique({ where: { id: fId } });
-    if (!flock) throw new Error("ফ্লক পাওয়া যায়নি (Flock not found)");
+    // 1. Lock flock FOR UPDATE
+    const lockedFlocks = await tx.$queryRaw<
+      Array<{
+        id: bigint;
+        flock_code: string;
+        shed_name: string;
+        current_birds_count: number;
+        status: string;
+      }>
+    >`SELECT id, flock_code, shed_name, current_birds_count, status FROM poultry_flocks WHERE id = ${fId} FOR UPDATE`;
+    const flock = lockedFlocks[0];
+    if (!flock) {
+      throw makePoultryDomainError("ফ্লক পাওয়া যায়নি (Flock not found)", 404);
+    }
 
     if (flock.current_birds_count < deadCount) {
-      throw new Error(
-        `মৃত মুরগির সংখ্যা (${deadCount}) বর্তমান জীবন্ত মুরগির সংখ্যা (${flock.current_birds_count}) থেকে বেশি হতে পারে না`
+      throw makePoultryDomainError(
+        `মৃত মুরগির সংখ্যা (${deadCount}) বর্তমান জীবন্ত মুরগির সংখ্যা (${flock.current_birds_count}) থেকে বেশি হতে পারে না`,
+        400
       );
     }
 
@@ -291,7 +318,42 @@ export async function recordFlockMortality(params: RecordFlockMortalityParams) {
       },
     });
 
-    // 3. Audit log
+    // 3. Lock & sync linked FLOCK:<id> commercial product(s) so dead birds cannot be sold in POS
+    const flockTag = `FLOCK:${fId}`;
+    const lockedProds = await tx.$queryRaw<
+      Array<{ id: bigint; quantity: string | null; cost_price: string | null }>
+    >`SELECT id, quantity, cost_price FROM products WHERE surface_finish = ${flockTag} AND status != 'deleted' ORDER BY id ASC FOR UPDATE`;
+
+    if (lockedProds.length > 0) {
+      const poultryBu = await tx.business_units.findUnique({ where: { code: "POULTRY" } });
+      for (const prod of lockedProds) {
+        const curProdQty = Math.max(0, Math.round(parseFloat(prod.quantity || "0") || 0));
+        const deductQty =
+          curProdQty > newCurrentCount
+            ? curProdQty - newCurrentCount
+            : Math.min(deadCount, curProdQty);
+        if (deductQty > 0) {
+          await recordStockMovement(
+            {
+              productId: prod.id,
+              businessUnitId: poultryBu?.id || null,
+              movementType: "ADJUSTMENT",
+              adjustmentDirection: "OUT",
+              quantity: deductQty,
+              unitPrice: round2(parseFloat(prod.cost_price || "0") || 0),
+              referenceType: "ADJUSTMENT",
+              referenceNo: `PMORT-${flock.flock_code}`,
+              date: mortDateCol,
+              note: `Flock mortality adjustment (-${deadCount} birds) for ${flock.shed_name}`,
+              userId: params.userId,
+            },
+            tx
+          );
+        }
+      }
+    }
+
+    // 4. Audit log
     await logAudit(
       {
         userId: params.userId,
@@ -320,24 +382,37 @@ export async function recordFlockMortality(params: RecordFlockMortalityParams) {
 
 /**
  * 4. Record Flock Direct Farm Expense (Vaccine, Medicine, Litter, Utilities)
- * Directly attributes cost to the flock's total_expenses.
+ * Atomically updates `poultry_flocks.total_expenses`, inserts a linked `expenses` record
+ * (so it appears on `/expenses` and accounting P&L), and records a deduplicated `financial_transactions` outflow.
  */
 export async function recordFlockExpense(params: RecordFlockExpenseParams) {
-  const fId = BigInt(params.flockId);
-  const amount = Math.max(0, Number(params.amount || 0));
-  const expDate = params.date || new Date();
-  const paymentMethod = params.paymentMethod || "Cash";
-
-  if (amount <= 0) {
-    throw new Error("খরচের পরিমাণ অবশ্যই ০-এর বেশি হতে হবে");
+  const fId = parsePositiveIntId(params.flockId);
+  const rawAmt = parseFinitePositive(params.amount);
+  if (!fId) {
+    throw makePoultryDomainError("সঠিক ফ্লক আইডি প্রদান করুন", 400);
+  }
+  if (rawAmt === null) {
+    throw makePoultryDomainError("খরচের পরিমাণ অবশ্যই ০-এর বেশি হতে হবে", 400);
   }
 
-  return prisma.$transaction(async (tx) => {
-    const flock = await tx.poultry_flocks.findUnique({ where: { id: fId } });
-    if (!flock) throw new Error("ফ্লক পাওয়া যায়নি (Flock not found)");
+  const amount = round2(rawAmt);
+  const expDateCol = toDhakaDateColumn(params.date);
+  const expDateStr = toDhakaDateString(params.date || new Date());
+  const paymentMethod = params.paymentMethod || "Cash";
+  const categoryName = (params.expenseType || "পোল্ট্রি ও শেড ব্যয়").trim();
+  const detailsText = params.expenseDetails ? String(params.expenseDetails).trim() : "";
 
-    const prevExpenses = Number(flock.total_expenses);
-    const newExpenses = prevExpenses + amount;
+  return prisma.$transaction(async (tx) => {
+    const lockedFlocks = await tx.$queryRaw<
+      Array<{ id: bigint; flock_code: string; shed_name: string; total_expenses: Prisma.Decimal }>
+    >`SELECT id, flock_code, shed_name, total_expenses FROM poultry_flocks WHERE id = ${fId} FOR UPDATE`;
+    const flock = lockedFlocks[0];
+    if (!flock) {
+      throw makePoultryDomainError("ফ্লক পাওয়া যায়নি (Flock not found)", 404);
+    }
+
+    const prevExpenses = round2(Number(flock.total_expenses || 0));
+    const newExpenses = round2(prevExpenses + amount);
 
     // 1. Update flock total_expenses atomically
     await tx.poultry_flocks.update({
@@ -347,27 +422,61 @@ export async function recordFlockExpense(params: RecordFlockExpenseParams) {
       },
     });
 
-    // 2. Financial outflow
-    const poultryBu = await tx.business_units.findUnique({ where: { code: "POULTRY" } });
-    const finAccount = await getAccountByPaymentMethod(paymentMethod, tx);
-    if (finAccount) {
-      await recordFinancialTransaction(
-        {
-          accountId: finAccount.id,
-          businessUnitId: poultryBu?.id || null,
-          transactionType: "OUTFLOW",
-          amount: amount,
-          referenceType: "EXPENSE",
-          referenceNo: flock.flock_code,
-          date: expDate,
-          note: `Flock direct expense (${params.expenseType}): ${params.expenseDetails || ""} [${flock.flock_code}]`,
-          userId: params.userId,
+    // 2. Sync into main `expenses` table (tagged [FLOCK:<id>]) so it appears on `/expenses` & P&L
+    let expenseType = await tx.expense_types.findFirst({
+      where: { type_name: categoryName },
+    });
+    if (!expenseType) {
+      expenseType = await tx.expense_types.create({
+        data: {
+          type_name: categoryName,
+          status: "active",
+          user_id: BigInt(params.userId),
         },
-        tx
-      );
+      });
     }
 
-    // 3. Audit log
+    const detailParts = [
+      `শেড: ${flock.shed_name} (${flock.flock_code})`,
+      `খাত: ${categoryName}`,
+      `মাধ্যম: ${paymentMethod}`,
+      detailsText ? `বিবরণ: ${detailsText}` : "",
+    ].filter(Boolean);
+
+    const createdExpense = await tx.expenses.create({
+      data: {
+        expense_type_id: expenseType.id,
+        expense_amount: new Prisma.Decimal(amount.toFixed(2)),
+        expense_details: `${detailParts.join(" | ")} [FLOCK:${flock.id}]`,
+        date: expDateStr,
+        user_id: BigInt(params.userId),
+      },
+    });
+
+    // 3. Financial outflow linked cleanly via EXP-<expenseId> (automatically deduplicated in getCashbookPeriodData)
+    const poultryBu = await tx.business_units.findUnique({ where: { code: "POULTRY" } });
+    const finAccount = await getAccountByPaymentMethod(paymentMethod, tx);
+    if (!finAccount) {
+      throw makePoultryDomainError("আর্থিক অ্যাকাউন্ট পাওয়া যায়নি", 400);
+    }
+    await recordFinancialTransaction(
+      {
+        accountId: finAccount.id,
+        businessUnitId: poultryBu?.id || null,
+        transactionType: "OUTFLOW",
+        amount,
+        referenceType: "EXPENSE",
+        referenceId: createdExpense.id,
+        referenceNo: `EXP-${createdExpense.id}`,
+        date: expDateCol,
+        note: `Flock direct expense (${categoryName}): ${detailsText || flock.shed_name} [${flock.flock_code}]`,
+        userId: params.userId,
+        allowOverdraft: true,
+      },
+      tx
+    );
+
+    // 4. Audit log
     await logAudit(
       {
         userId: params.userId,
@@ -376,9 +485,10 @@ export async function recordFlockExpense(params: RecordFlockExpenseParams) {
         entityId: String(flock.id),
         oldValues: { total_expenses: prevExpenses },
         newValues: {
+          expenseId: Number(createdExpense.id),
           added_expense: amount,
           total_expenses: newExpenses,
-          type: params.expenseType,
+          type: categoryName,
         },
       },
       tx
@@ -388,6 +498,7 @@ export async function recordFlockExpense(params: RecordFlockExpenseParams) {
       success: true,
       flockId: Number(flock.id),
       flockCode: flock.flock_code,
+      expenseId: Number(createdExpense.id),
       addedExpense: amount,
       totalExpenses: newExpenses,
     };
@@ -424,7 +535,6 @@ export async function getFlockDetailsWithAnalytics(flockId: bigint | number) {
   const feedReq = calculateDailyFeedRequirementKg(flock.current_birds_count, 120);
   const expectedDailyFeedKg = feedReq.dailyKg;
   const totalDays = Math.max(1, age.totalDays);
-  const totalExpectedFeedKg = expectedDailyFeedKg * totalDays;
   const actualFeedConsumedKg = Number(flock.feed_consumed_kg);
 
   // Actual daily feed intake per bird in grams
@@ -448,7 +558,10 @@ export async function getFlockDetailsWithAnalytics(flockId: bigint | number) {
   });
   const mortalityCount = flockMortalityLogs.reduce((sum, l) => {
     try {
-      const parsed = typeof l.new_values === "string" ? JSON.parse(l.new_values) : (l.new_values as any);
+      const parsed =
+        typeof l.new_values === "string"
+          ? (JSON.parse(l.new_values) as Record<string, unknown>)
+          : (l.new_values as Record<string, unknown> | null);
       return sum + Number(parsed?.mortality_count || 0);
     } catch {
       return sum;
@@ -685,8 +798,8 @@ export async function listPoultryFlocksWithMetrics() {
     try {
       const parsed =
         typeof log.new_values === "string"
-          ? JSON.parse(log.new_values)
-          : (log.new_values as any);
+          ? (JSON.parse(log.new_values) as Record<string, unknown>)
+          : (log.new_values as Record<string, unknown> | null);
       const count = Number(parsed?.mortality_count || 0);
       if (count > 0) {
         mortalityByFlock.set(

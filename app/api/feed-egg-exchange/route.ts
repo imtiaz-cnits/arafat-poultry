@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
+import { getErrorMessage } from "@/lib/error-utils";
 import { requireAuth } from "@/lib/auth";
+import { isAdminRole } from "@/lib/roles";
 import {
   getSupplierFeedEggBarterSummary,
   recordFeedEggExchange,
@@ -23,6 +26,14 @@ export async function GET(req: NextRequest) {
   try {
     const authResult = await requireAuth(req);
     if (authResult.errorResponse) return authResult.errorResponse;
+    const role = String(authResult.user.role || "").toLowerCase();
+    const perms = (authResult.user.permissions || {}) as Record<string, boolean>;
+    if (!isAdminRole(role) && role !== "manager" && !perms.feed_egg_exchange && !perms.stock_feed) {
+      return NextResponse.json(
+        { status: "fail", message: "Forbidden: Missing feed-egg-exchange or stock_feed permission." },
+        { status: 403 }
+      );
+    }
 
     const { searchParams } = new URL(req.url);
     const supplierIdParam = searchParams.get("supplier_id");
@@ -86,7 +97,7 @@ export async function GET(req: NextRequest) {
       };
     }
 
-    const whereLedger: any = {
+    const whereLedger: Prisma.party_ledger_entriesWhereInput = {
       party_type: "SUPPLIER",
       reference_type: { in: ["FEED_EGG_EXCHANGE", "FEED_EGG_SETTLEMENT", "FEED_EGG_CARRYOVER"] },
       ...(supplierIdNum ? { supplier_id: BigInt(supplierIdNum) } : {}),
@@ -482,10 +493,10 @@ export async function GET(req: NextRequest) {
         unified_egg_stock: eggData.unified_stock,
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Feed Egg Exchange GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "ডিম বিনিময় ডাটা লোড ব্যর্থ হয়েছে" },
+      { status: "fail", message: getErrorMessage(error, "ডিম বিনিময় ডাটা লোড ব্যর্থ হয়েছে") },
       { status: 500 }
     );
   }
@@ -495,6 +506,14 @@ export async function POST(req: NextRequest) {
   try {
     const authResult = await requireAuth(req);
     if (authResult.errorResponse) return authResult.errorResponse;
+    const role = String(authResult.user.role || "").toLowerCase();
+    const perms = (authResult.user.permissions || {}) as Record<string, boolean>;
+    if (!isAdminRole(role) && role !== "manager" && !perms.feed_egg_exchange) {
+      return NextResponse.json(
+        { status: "fail", message: "Forbidden: Missing feed_egg_exchange permission." },
+        { status: 403 }
+      );
+    }
 
     const body = await req.json();
     const { action } = body;
@@ -573,10 +592,10 @@ export async function POST(req: NextRequest) {
       message: `দৈনিক ডিম বিনিময় সফলভাবে সংরক্ষিত হয়েছে! (${res.pieces} পিস = ৳${res.totalValue.toLocaleString()})`,
       data: res,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Feed Egg Exchange POST Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "ডিম বিনিময় সংরক্ষণ করা যায়নি" },
+      { status: "fail", message: getErrorMessage(error, "ডিম বিনিময় সংরক্ষণ করা যায়নি") },
       { status: 400 }
     );
   }
@@ -586,6 +605,14 @@ export async function PUT(req: NextRequest) {
   try {
     const authResult = await requireAuth(req);
     if (authResult.errorResponse) return authResult.errorResponse;
+    const role = String(authResult.user.role || "").toLowerCase();
+    const perms = (authResult.user.permissions || {}) as Record<string, boolean>;
+    if (!isAdminRole(role) && role !== "manager" && !perms.feed_egg_exchange) {
+      return NextResponse.json(
+        { status: "fail", message: "Forbidden: Missing feed_egg_exchange permission." },
+        { status: 403 }
+      );
+    }
 
     const body = await req.json();
     const { id, supplier_id, unit, qty, rate, date, month, deduct_stock, note } = body;
@@ -625,10 +652,10 @@ export async function PUT(req: NextRequest) {
       message: "ডিম বিনিময় এন্ট্রি সফলভাবে হালনাগাদ এবং স্টক/হিসাব সমন্বয় করা হয়েছে!",
       data: res,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Feed Egg Exchange PUT Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "হালনাগাদ করা যায়নি" },
+      { status: "fail", message: getErrorMessage(error, "হালনাগাদ করা যায়নি") },
       { status: 400 }
     );
   }
@@ -638,6 +665,14 @@ export async function DELETE(req: NextRequest) {
   try {
     const authResult = await requireAuth(req);
     if (authResult.errorResponse) return authResult.errorResponse;
+    const role = String(authResult.user.role || "").toLowerCase();
+    const perms = (authResult.user.permissions || {}) as Record<string, boolean>;
+    if (!isAdminRole(role) && role !== "manager" && !perms.feed_egg_exchange) {
+      return NextResponse.json(
+        { status: "fail", message: "Forbidden: Missing feed_egg_exchange permission." },
+        { status: 403 }
+      );
+    }
 
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
@@ -662,10 +697,10 @@ export async function DELETE(req: NextRequest) {
       status: "success",
       message: "ডিম বিনিময় এন্ট্রি বাতিল এবং ডিমের স্টক ফেরত দেওয়া হয়েছে!",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Feed Egg Exchange DELETE Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "বাতিল করা যায়নি" },
+      { status: "fail", message: getErrorMessage(error, "বাতিল করা যায়নি") },
       { status: 400 }
     );
   }

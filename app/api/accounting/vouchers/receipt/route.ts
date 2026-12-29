@@ -2,12 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth";
 import { recordReceiptVoucher } from "@/lib/accounting-service";
 import { recordActivity } from "@/lib/audit-service";
+import { parseFinitePositive, parsePositiveIntId, round2 } from "@/lib/financial-service";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    const authResult = await requireAuth(req);
+    const authResult = await requireAuth(req, { requiredPermission: "reports" });
     if (authResult.errorResponse) {
       return authResult.errorResponse;
     }
@@ -15,20 +16,41 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { customer_id, business_unit_id, amount, payment_method, reference_no, date, note } = body;
 
-    if (!customer_id || !amount || Number(amount) <= 0 || !payment_method) {
+    const custId = parsePositiveIntId(customer_id);
+    const parsedAmount = parseFinitePositive(amount);
+    if (!custId || parsedAmount === null || !payment_method || !String(payment_method).trim()) {
       return NextResponse.json(
-        { status: "fail", message: "গ্রাহক, আদায়ের পরিমাণ এবং মাধ্যম প্রদান করা আবশ্যক" },
+        { status: "fail", message: "গ্রাহক, সঠিক আদায়ের পরিমাণ এবং মাধ্যম প্রদান করা আবশ্যক" },
         { status: 400 }
       );
     }
 
+    const parsedBuId =
+      business_unit_id !== undefined && business_unit_id !== null && business_unit_id !== ""
+        ? parsePositiveIntId(business_unit_id)
+        : null;
+    if (
+      business_unit_id !== undefined &&
+      business_unit_id !== null &&
+      business_unit_id !== "" &&
+      !parsedBuId
+    ) {
+      return NextResponse.json({ status: "fail", message: "অবৈধ বিজনেস ইউনিট আইডি" }, { status: 400 });
+    }
+
+    const amt = round2(parsedAmount);
+    const parsedDate = date ? new Date(date) : new Date();
+    if (isNaN(parsedDate.getTime())) {
+      return NextResponse.json({ status: "fail", message: "অবৈধ তারিখ" }, { status: 400 });
+    }
+
     const result = await recordReceiptVoucher({
-      customerId: customer_id,
-      businessUnitId: business_unit_id || null,
-      amount: Number(amount),
-      paymentMethod: payment_method,
-      referenceNo: reference_no,
-      date: date ? new Date(date) : new Date(),
+      customerId: custId,
+      businessUnitId: parsedBuId,
+      amount: amt,
+      paymentMethod: String(payment_method).trim(),
+      referenceNo: reference_no ? String(reference_no).trim() : null,
+      date: parsedDate,
       note,
       userId: authResult.user.id,
     });
@@ -39,7 +61,7 @@ export async function POST(req: NextRequest) {
         userId: authResult.user.id,
         action: "RECEIPT",
         module: "Accounting",
-        description: `Receipt voucher (${result.voucherNo || "Voucher"}): ৳ ${Number(amount).toLocaleString()} via ${payment_method} from customer #${customer_id} (${note || "Collection"})`,
+        description: `Receipt voucher (${result.voucherNo || "Voucher"}): ৳ ${amt.toLocaleString()} via ${payment_method} from customer #${custId} (${note || "Collection"})`,
       });
     } catch {}
 
@@ -48,10 +70,13 @@ export async function POST(req: NextRequest) {
       data: result,
       message: "রিসিপ্ট ভাউচার সফলভাবে সম্পন্ন হয়েছে",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Receipt Voucher POST Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to record receipt voucher" },
+      {
+        status: "fail",
+        message: error instanceof Error ? error.message : "Failed to record receipt voucher",
+      },
       { status: 500 }
     );
   }

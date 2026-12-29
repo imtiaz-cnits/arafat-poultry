@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useState, useEffect, useRef } from "react";
+import { useRouter } from "next/navigation";
+import { getErrorMessage } from "@/lib/error-utils";
 import Link from "next/link";
 import {
   Shield,
@@ -11,9 +13,7 @@ import {
   XCircle,
   X,
   Loader2,
-  Lock,
   Mail,
-  Phone,
   User,
   Edit2,
   Trash2,
@@ -22,8 +22,6 @@ import {
   UserCheck,
   Check,
   Camera,
-  ChevronDown,
-  ChevronRight,
 } from "lucide-react";
 import { useToast } from "@/components/ui/toast";
 import { Pagination, DeleteConfirmModal, CustomSelect , PageSkeleton } from "@/components/ui";
@@ -59,8 +57,10 @@ export default function UsersPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<UserItem | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submitInFlightRef = useRef(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [error, setError] = useState("");
+  const router = useRouter();
   const [currentUserRole, setCurrentUserRole] = useState<string>("");
   const [currentUserEmail, setCurrentUserEmail] = useState<string>("");
 
@@ -89,7 +89,7 @@ export default function UsersPage() {
     permissions: { ...ROLE_PRESETS.staff },
   });
 
-  async function loadUsers() {
+  const loadUsers = useCallback(async () => {
     setLoading(true);
     try {
       const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
@@ -106,23 +106,30 @@ export default function UsersPage() {
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
-    loadUsers();
-    try {
-      const stored = localStorage.getItem("user");
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (!isDevUser(parsed.email) && parsed.role?.toLowerCase() !== "super_admin") {
-          window.location.href = "/profile";
-          return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      try {
+        const stored = localStorage.getItem("user");
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (!isDevUser(parsed.email) && parsed.role?.toLowerCase() !== "super_admin") {
+            router.replace("/profile");
+            return;
+          }
+          if (parsed.email) setCurrentUserEmail(parsed.email);
+          if (parsed.role) setCurrentUserRole(parsed.role);
         }
-        if (parsed.email) setCurrentUserEmail(parsed.email);
-        if (parsed.role) setCurrentUserRole(parsed.role);
-      }
-    } catch {}
-  }, []);
+      } catch {}
+      void loadUsers();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadUsers, router]);
 
   const resetForm = () => {
     setFormData({
@@ -233,6 +240,8 @@ export default function UsersPage() {
       return;
     }
 
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setUploadingAvatar(true);
       const fd = new FormData();
@@ -264,6 +273,7 @@ export default function UsersPage() {
     } catch {
       toast.error("Error uploading avatar");
     } finally {
+      submitInFlightRef.current = false;
       setUploadingAvatar(false);
     }
   };
@@ -278,7 +288,8 @@ export default function UsersPage() {
   };
 
   const confirmDeleteUser = async () => {
-    if (!userToDelete) return;
+    if (!userToDelete || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setIsDeleting(true);
     setDeleteError(null);
     try {
@@ -292,24 +303,27 @@ export default function UsersPage() {
       } else {
         setDeleteError(data?.message || `Failed to delete user account (Status ${res.status})`);
       }
-    } catch (err: any) {
-      setDeleteError(err?.message || "Communication error deleting user account");
+    } catch (err: unknown) {
+      setDeleteError(getErrorMessage(err, "Communication error deleting user account"));
     } finally {
+      submitInFlightRef.current = false;
       setIsDeleting(false);
     }
   };
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setSubmitting(true);
     setError("");
 
     try {
       const url = selectedUser ? `/api/users/${selectedUser.id}` : "/api/users";
       const method = selectedUser ? "PUT" : "POST";
-      const payload = { ...formData };
+      const payload: Omit<typeof formData, "password"> & { password?: string } = { ...formData };
       if (selectedUser && currentUserRole !== "super_admin") {
-        delete (payload as any).password;
+        delete payload.password;
       }
       const res = await fetch(url, {
         method,
@@ -340,9 +354,10 @@ export default function UsersPage() {
       resetForm();
       setCurrentPage(1);
       loadUsers();
-    } catch (err: any) {
-      setError(err?.message || "Server communication error");
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "Server communication error"));
     } finally {
+      submitInFlightRef.current = false;
       setSubmitting(false);
     }
   }
@@ -366,7 +381,6 @@ export default function UsersPage() {
   ).length;
   const managerCount = nonDevUsers.filter((u: UserItem) => u.role.toLowerCase() === "manager").length;
   const staffCount = nonDevUsers.filter((u: UserItem) => u.role.toLowerCase() === "staff").length;
-  const totalCount = nonDevUsers.length;
 
   const isDevCurrent = isDevUser(currentUserEmail);
   if (!loading && currentUserRole && currentUserRole.toLowerCase() !== "super_admin" && !isDevCurrent) {
@@ -848,7 +862,7 @@ export default function UsersPage() {
                         { value: "staff", label: "👤 Staff (স্টাফ)" },
                       ]}
                       value={formData.role}
-                      onChange={(v) => handleRoleChange(v as any)}
+                      onChange={(v) => handleRoleChange(v as SystemRole | "super_admin")}
                     />
                   )}
                 </div>

@@ -1,29 +1,24 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useState, useMemo, useRef } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import Link from "next/link";
 import {
   Boxes,
   Plus,
   Search,
-  Calendar,
   Clock,
-  Send,
-  RotateCcw,
   Package,
   TrendingUp,
-  FileSpreadsheet,
   AlertCircle,
   X,
   Loader2,
   CheckCircle2,
-  Layers,
   Fish,
   Egg,
   Eye,
   Trash2,
   Pencil,
-  Printer,
   Utensils,
   ArrowRightLeft,
 } from "lucide-react";
@@ -31,6 +26,25 @@ import { formatBdCurrency } from "@/lib/utils";
 import { Pagination , PageSkeleton } from "@/components/ui";
 import { CustomDatePicker, CustomSelect, useToast } from "@/components/ui";
 import { SupplierModal, SupplierData } from "@/components/suppliers/supplier-modal";
+
+interface FlockOptionRaw {
+  id?: number;
+  shed_name?: string;
+  flock_code?: string;
+  breed?: string;
+  current_birds?: number | string;
+  current_birds_count?: number | string;
+}
+
+interface PondOptionRaw {
+  id?: number;
+  pond_name?: string;
+  name?: string;
+  pond_code?: string;
+  location?: string;
+  active_batch_id?: number | string | null;
+  active_batch_code?: string;
+}
 
 interface FeedProduct {
   id: number;
@@ -128,8 +142,15 @@ export default function FeedTradingPage() {
   const [stocksPageSize, setStocksPageSize] = useState(20);
 
   useEffect(() => {
-    setIssuesPage(1);
-    setStocksPage(1);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      setIssuesPage(1);
+      setStocksPage(1);
+    });
+    return () => {
+      active = false;
+    };
   }, [searchTerm, feedCategoryFilter]);
 
   // Modal State (Record Feeding)
@@ -139,11 +160,10 @@ export default function FeedTradingPage() {
   const [feedingCategory, setFeedingCategory] = useState<"FISH" | "POULTRY">("POULTRY");
   const [feedingDestination, setFeedingDestination] = useState("");
   const [feedingDestinationId, setFeedingDestinationId] = useState<number | "">("");
-  const [flocksList, setFlocksList] = useState<any[]>([]);
-  const [pondsList, setPondsList] = useState<any[]>([]);
+  const [flocksList, setFlocksList] = useState<FlockOptionRaw[]>([]);
+  const [pondsList, setPondsList] = useState<PondOptionRaw[]>([]);
   const [feedingTime, setFeedingTime] = useState("সকাল (Morning)");
   const [feedingSupplierId, setFeedingSupplierId] = useState<number | null>(null);
-  const [feedingSupplierName, setFeedingSupplierName] = useState<string>("");
   const [feedingUnit, setFeedingUnit] = useState<"kg" | "gram" | "bag">("kg");
   const [feedingAmount, setFeedingAmount] = useState<string>("10");
   const [feedingDate, setFeedingDate] = useState<string>(new Date().toISOString().split("T")[0]);
@@ -178,8 +198,9 @@ export default function FeedTradingPage() {
   const [deleteStockEntry, setDeleteStockEntry] = useState<FeedStockEntry | null>(null);
   const [selectedDeletePurchaseId, setSelectedDeletePurchaseId] = useState<number>(0);
   const [deletingStock, setDeletingStock] = useState(false);
+  const submitInFlightRef = useRef(false);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       setLoading(true);
       const [feedRes, flocksRes, pondsRes, suppliersRes] = await Promise.all([
@@ -211,26 +232,39 @@ export default function FeedTradingPage() {
       }
 
       if (suppliersJson.status === "success" && Array.isArray(suppliersJson.data)) {
+        type RawSupplierDto = {
+          id: number | string;
+          name?: string;
+          company?: string;
+          mobile?: string;
+          purchase_payable_amount?: string | number;
+        };
         setSuppliersList(
-          suppliersJson.data.map((s: any) => ({
+          (suppliersJson.data as RawSupplierDto[]).map((s) => ({
             id: Number(s.id),
             name: s.name || "Supplier",
             company: s.company || "",
             mobile: s.mobile || "",
-            purchase_payable_amount: parseFloat(s.purchase_payable_amount || "0") || 0,
+            purchase_payable_amount: parseFloat(String(s.purchase_payable_amount || "0")) || 0,
           }))
         );
       }
-    } catch (err: any) {
-      toast.error(err.message || "নেটওয়ার্ক সমস্যা", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "নেটওয়ার্ক সমস্যা"), "ত্রুটি");
     } finally {
       setLoading(false);
     }
-  };
+  }, [toast]);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadData();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadData]);
 
 
   // Dynamic Shed Options for Poultry Feeding
@@ -321,23 +355,24 @@ export default function FeedTradingPage() {
     }
   };
 
+  const feedProductsList = data?.feed_products;
   const feedingFilteredProducts = useMemo(() => {
-    if (!data?.feed_products) return [];
+    if (!feedProductsList) return [];
     if (feedingCategory === "FISH") {
-      return data.feed_products.filter(
+      return feedProductsList.filter(
         (p) =>
           p.target_type === "FISH" ||
           p.product_name.includes("মাছ") ||
           p.product_name.toLowerCase().includes("fish")
       );
     }
-    return data.feed_products.filter(
+    return feedProductsList.filter(
       (p) =>
         p.target_type !== "FISH" &&
         !p.product_name.includes("মাছ") &&
         !p.product_name.toLowerCase().includes("fish")
     );
-  }, [data?.feed_products, feedingCategory]);
+  }, [feedProductsList, feedingCategory]);
 
   const handleSwitchFeedingCategory = (cat: "POULTRY" | "FISH") => {
     setFeedingCategory(cat);
@@ -364,11 +399,15 @@ export default function FeedTradingPage() {
 
   // Load supplier excess egg-exchange credit whenever supplier changes in Add Feed Stock modal
   useEffect(() => {
-    if (!isAddStockModalOpen || !addStockSupplierId) {
-      setSupplierExcessCredit({ taka: 0, eggs: 0 });
-      return;
-    }
     let cancelled = false;
+    if (!isAddStockModalOpen || !addStockSupplierId) {
+      void Promise.resolve().then(() => {
+        if (!cancelled) setSupplierExcessCredit({ taka: 0, eggs: 0 });
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     fetch(`/api/feed-egg-exchange?supplier_id=${addStockSupplierId}`, { cache: "no-store" })
       .then((r) => r.json())
       .then((json) => {
@@ -488,7 +527,8 @@ export default function FeedTradingPage() {
   };
 
   const handleDeleteStockEntry = async () => {
-    if (!deleteStockEntry) return;
+    if (!deleteStockEntry || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setDeletingStock(true);
       const targetId = selectedDeletePurchaseId || deleteStockEntry.id;
@@ -503,9 +543,10 @@ export default function FeedTradingPage() {
       } else {
         toast.error(json.message || "মুছে ফেলা যায়নি", "সতর্কতা");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setDeletingStock(false);
     }
   };
@@ -522,6 +563,8 @@ export default function FeedTradingPage() {
       return;
     }
 
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setAddStockSubmitting(true);
       const isEdit = Boolean(editingStockEntry);
@@ -556,9 +599,10 @@ export default function FeedTradingPage() {
       } else {
         toast.error(resData.message || "ফিড স্টক সংরক্ষণ করা যায়নি", "ব্যর্থ");
       }
-    } catch (err: any) {
-      toast.error(err.message || "সার্ভারে সমস্যা হয়েছে", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভারে সমস্যা হয়েছে"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setAddStockSubmitting(false);
     }
   };
@@ -566,7 +610,6 @@ export default function FeedTradingPage() {
   const handleOpenFeedingModal = (p?: FeedProduct, sourceEntry?: FeedStockEntry) => {
     setEditingIssue(null);
     setFeedingSupplierId(sourceEntry?.supplier_id ?? null);
-    setFeedingSupplierName(sourceEntry?.supplier_name ?? "");
     const prod = p || (data?.feed_products && data.feed_products[0]) || null;
     const isFish =
       sourceEntry?.target_type === "FISH" ||
@@ -595,7 +638,6 @@ export default function FeedTradingPage() {
   const handleOpenEditFeeding = (iss: InternalIssue) => {
     setEditingIssue(iss);
     setFeedingSupplierId(iss.supplier_id ?? null);
-    setFeedingSupplierName("");
     const isFish = iss.destination_type === "FISH_POND";
     setFeedingCategory(isFish ? "FISH" : "POULTRY");
     setFeedingDestination(iss.destination || "");
@@ -672,13 +714,15 @@ export default function FeedTradingPage() {
       return;
     }
 
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setFeedingSubmitting(true);
       const isEditing = Boolean(editingIssue);
       const url = "/api/feed/internal-issue";
       const method = isEditing ? "PUT" : "POST";
 
-      const payload: any = {
+      const payload: Record<string, unknown> = {
         product_id: Number(effectiveProdId),
         supplier_id: feedingSupplierId || undefined,
         feeding_time: feedingTime,
@@ -716,15 +760,17 @@ export default function FeedTradingPage() {
       } else {
         toast.error(resData.message || "সংরক্ষণ করা যায়নি", "ব্যর্থ");
       }
-    } catch (err: any) {
-      toast.error(err.message || "সার্ভারে সমস্যা হয়েছে", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভারে সমস্যা হয়েছে"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setFeedingSubmitting(false);
     }
   };
 
   const handleDeleteIssue = async () => {
-    if (!deleteIssue) return;
+    if (!deleteIssue || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setDeleting(true);
       const res = await fetch(`/api/feed/internal-issue?id=${deleteIssue.id}`, {
@@ -738,9 +784,10 @@ export default function FeedTradingPage() {
       } else {
         toast.error(json.message || "বাতিল করতে ব্যর্থ হয়েছে", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err.message || "নেটওয়ার্ক সমস্যা", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "নেটওয়ার্ক সমস্যা"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setDeleting(false);
     }
   };

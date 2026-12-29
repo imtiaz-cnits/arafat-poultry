@@ -1,10 +1,9 @@
 "use client";
 
-import { useEffect, useState, use } from "react";
+import { useCallback, useEffect, useState, use } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
-  Truck,
   Phone,
   Mail,
   MapPin,
@@ -13,11 +12,9 @@ import {
   ShoppingCart,
   RotateCcw,
   Calendar,
-  Plus,
   Loader2,
   Check,
   X,
-  Hash,
   Printer,
   FileSpreadsheet,
   Trash2,
@@ -39,7 +36,7 @@ interface LedgerItem {
 }
 import { formatBdCurrency } from "@/lib/utils";
 import { isProtectedSuperAdmin } from "@/lib/roles";
-import { CustomDatePicker, CustomSelect , PageSkeleton } from "@/components/ui";
+import { CustomDatePicker, CustomSelect, Pagination } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 
 interface PurchaseItem {
@@ -72,7 +69,7 @@ interface ReturnItem {
   purchase_id: number;
   product_id: number;
   product_name: string;
-  product_code?: any;
+  product_code?: string | string[] | null;
   amount: number;
   quantity: number;
   date: string;
@@ -118,7 +115,13 @@ export default function SupplierProfilePage({
   const [pageSize, setPageSize] = useState(20);
 
   useEffect(() => {
-    setCurrentPage(1);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) setCurrentPage(1);
+    });
+    return () => {
+      active = false;
+    };
   }, [activeTab]);
 
   // Pay Due Modal State
@@ -190,7 +193,7 @@ export default function SupplierProfilePage({
     }
   };
 
-  const fetchSupplierProfile = async () => {
+  const fetchSupplierProfile = useCallback(async () => {
     try {
       setLoading(true);
       const res = await fetch(`/api/suppliers/${id}`);
@@ -200,17 +203,23 @@ export default function SupplierProfilePage({
       } else {
         toast.error(data.message || "Supplier not found");
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
       toast.error("Failed to load supplier profile");
     } finally {
       setLoading(false);
     }
-  };
+  }, [id, toast]);
 
   useEffect(() => {
-    fetchSupplierProfile();
-  }, [id]);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void fetchSupplierProfile();
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchSupplierProfile]);
 
   const handleOpenPayModal = () => {
     setPaidAmount("");
@@ -256,7 +265,7 @@ export default function SupplierProfilePage({
       } else {
         toast.error(data.message || "Failed to record payment");
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
       toast.error("Failed to process payment");
     } finally {
@@ -292,12 +301,6 @@ export default function SupplierProfilePage({
   const numPaid = parseFloat(paidAmount || "0");
   const numDisc = parseFloat(discountAmount || "0");
   const modalRemainingPayable = Math.max(0, currentPayable - (numPaid + numDisc));
-
-  if (loading && !supplier) {
-
-    return <PageSkeleton />;
-
-  }
 
   return (
     <div className="space-y-4">
@@ -491,6 +494,19 @@ export default function SupplierProfilePage({
 
         <button
           type="button"
+          onClick={() => setActiveTab("returns")}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+            activeTab === "returns"
+              ? "bg-[#166534] text-white shadow-xs"
+              : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+          }`}
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span>ক্রয় ফেরত ({supplier.purchase_returns.length})</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab("ledger")}
           className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
             activeTab === "ledger"
@@ -619,12 +635,12 @@ export default function SupplierProfilePage({
                     </td>
                   </tr>
                 ) : (
-                  supplier.supplier_due_collections.map((p, idx) => (
+                  supplier.supplier_due_collections.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((p, idx) => (
                     <tr
                       key={p.id}
                       className="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
                     >
-                      <td className="text-center font-bold text-slate-400 p-[10px]">{idx + 1}</td>
+                      <td className="text-center font-bold text-slate-400 p-[10px]">{(currentPage - 1) * pageSize + idx + 1}</td>
                       <td className="font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap p-[10px]">
                         <div className="flex items-center gap-1">
                           <Calendar className="w-3.5 h-3.5 text-rose-600" />
@@ -711,12 +727,12 @@ export default function SupplierProfilePage({
                     </td>
                   </tr>
                 ) : (
-                  supplier.purchase_returns.map((r, idx) => (
+                  supplier.purchase_returns.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((r, idx) => (
                     <tr
                       key={r.id}
                       className="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
                     >
-                      <td className="text-center font-bold text-slate-400 p-[10px]">{idx + 1}</td>
+                      <td className="text-center font-bold text-slate-400 p-[10px]">{(currentPage - 1) * pageSize + idx + 1}</td>
                       <td className="text-slate-600 dark:text-slate-300 whitespace-nowrap p-[10px]">
                         {r.date ? new Date(r.date).toLocaleDateString("en-GB") : "N/A"}
                       </td>
@@ -943,6 +959,25 @@ export default function SupplierProfilePage({
             </table>
           </div>
         )}
+
+        <Pagination
+          currentPage={currentPage}
+          totalItems={
+            activeTab === "purchases"
+              ? supplier.purchases.length
+              : activeTab === "payments"
+              ? supplier.supplier_due_collections.length
+              : activeTab === "returns"
+              ? supplier.purchase_returns.length
+              : supplier.party_ledger_entries?.length || 0
+          }
+          pageSize={pageSize}
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(newSize) => {
+            setPageSize(newSize);
+            setCurrentPage(1);
+          }}
+        />
       </div>
 
             </div>

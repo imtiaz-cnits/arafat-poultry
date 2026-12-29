@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import { useRouter } from "next/navigation";
+import { DEFAULT_EGG_TRAY_CAPACITY, resolveEggTrayCapacityValue } from "@/lib/egg-config";
 import {
   Egg,
   Plus,
@@ -21,6 +23,7 @@ interface UnifiedEggStock {
   product_id: number;
   name: string;
   total_pieces: number;
+  tray_capacity?: number;
   trays: number;
   remaining_pieces: number;
   halis: number;
@@ -39,6 +42,7 @@ export default function StockEggsPage() {
   // Collect Eggs Modal State (Simple single-row addition — no categories/grades)
   const [isCollectOpen, setIsCollectOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submitInFlightRef = useRef(false);
   const [collectUnit, setCollectUnit] = useState<"piece" | "hali" | "tray">("piece");
   const [collectQty, setCollectQty] = useState<string>("");
   const [collectDate, setCollectDate] = useState<string>(new Date().toISOString().split("T")[0]);
@@ -51,7 +55,7 @@ export default function StockEggsPage() {
   const [adjustSellPrice, setAdjustSellPrice] = useState<string>("12");
   const [adjustNote, setAdjustNote] = useState<string>("");
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       setLoading(true);
       const res = await fetch("/api/egg/collections", { cache: "no-store" });
@@ -78,22 +82,29 @@ export default function StockEggsPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [toast]);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadData();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadData]);
 
   const currentPieces = stock?.total_pieces || 0;
-  const currentTrays = Math.floor(currentPieces / 30);
-  const currentRemPieces = currentPieces % 30;
+  const trayCapacity = resolveEggTrayCapacityValue(stock?.tray_capacity);
+  const currentTrays = Math.floor(currentPieces / trayCapacity);
+  const currentRemPieces = currentPieces % trayCapacity;
   const currentHalis = Math.floor(currentPieces / 4);
   const currentSellPrice = stock?.sell_price || 12;
 
   const incomingPiecesPreview = (() => {
     const num = parseFloat(collectQty || "0") || 0;
     if (collectUnit === "hali") return Math.round(num * 4);
-    if (collectUnit === "tray") return Math.round(num * 30);
+    if (collectUnit === "tray") return Math.round(num * trayCapacity);
     return Math.round(num);
   })();
 
@@ -107,11 +118,13 @@ export default function StockEggsPage() {
 
   const handleCollectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (incomingPiecesPreview <= 0) {
       toast.error("সংগৃহীত ডিমের সঠিক পরিমাণ লিখুন", "সতর্কতা");
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       setSubmitting(true);
       const res = await fetch("/api/egg/collections", {
@@ -120,21 +133,23 @@ export default function StockEggsPage() {
         body: JSON.stringify({
           quantity_pieces: parseFloat(collectQty),
           unit: collectUnit,
+          tray_capacity: trayCapacity,
           date: collectDate,
           note: collectNote.trim() || undefined,
         }),
       });
-      const json = await res.json();
-      if (res.ok && json.status === "success") {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.status === "success") {
         toast.success(json.message || "ডিম সংগ্রহ সফলভাবে মোট স্টকে যোগ হয়েছে!", "সফল");
         setIsCollectOpen(false);
         await loadData();
       } else {
-        toast.error(json.message || "সংরক্ষণ করা যায়নি", "ত্রুটি");
+        toast.error(json?.message || "সংরক্ষণ করা যায়নি", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setSubmitting(false);
     }
   };
@@ -148,6 +163,8 @@ export default function StockEggsPage() {
 
   const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     try {
       setAdjusting(true);
       const res = await fetch("/api/egg/collections", {
@@ -159,17 +176,18 @@ export default function StockEggsPage() {
           note: adjustNote.trim() || undefined,
         }),
       });
-      const json = await res.json();
-      if (res.ok && json.status === "success") {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.status === "success") {
         toast.success(json.message || "ডিমের স্টক সফলভাবে সমন্বয় হয়েছে!", "সফল");
         setIsAdjustOpen(false);
         await loadData();
       } else {
-        toast.error(json.message || "সমন্বয় করা যায়নি", "ত্রুটি");
+        toast.error(json?.message || "সমন্বয় করা যায়নি", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setAdjusting(false);
     }
   };
@@ -240,7 +258,7 @@ export default function StockEggsPage() {
             {currentTrays.toLocaleString("en-US")} খাঁচা
           </div>
           <div className="text-[11px] text-slate-400 mt-0.5">
-            + {currentRemPieces} পিস (৩০ পিস = ১ খাঁচা)
+            + {currentRemPieces} পিস ({trayCapacity} পিস = ১ খাঁচা)
           </div>
         </div>
 
@@ -431,7 +449,7 @@ export default function StockEggsPage() {
                       options={[
                         { value: "piece", label: "পিস (Pcs)" },
                         { value: "hali", label: "হালি (৪ পিস)" },
-                        { value: "tray", label: "খাঁচা / ট্রে (৩০ পিস)" },
+                        { value: "tray", label: `খাঁচা / ট্রে (${trayCapacity || DEFAULT_EGG_TRAY_CAPACITY} পিস)` },
                       ]}
                       value={collectUnit}
                       onChange={(v) => setCollectUnit(v as "piece" | "hali" | "tray")}

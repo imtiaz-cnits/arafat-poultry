@@ -10,13 +10,18 @@ import {
 } from "@/lib/challan-service";
 import { recordStockMovement } from "@/lib/stock-service";
 import { recordPartyTransaction } from "@/lib/party-ledger-service";
-import { recordFinancialTransaction, getAccountByPaymentMethod } from "@/lib/financial-service";
+import {
+  recordFinancialTransaction,
+  getAccountByPaymentMethod,
+  round2,
+} from "@/lib/financial-service";
 import { logAudit } from "@/lib/audit-service";
-import { calculateAgeInMonthsAndDays } from "@/lib/unit-service";
+import { calculateAgeInMonthsAndDays, DEFAULT_EGG_TRAY_CAPACITY, getConfiguredEggTrayCapacity } from "@/lib/unit-service";
 import { parseFlockNoteMetadata, computeThreeStagePoultryMetrics } from "@/lib/poultry-service";
 import { parseFishBatchNoteMetadata, computeThreeStageFishMetrics } from "@/lib/fish-service";
 import { getStageAgeConfig } from "@/lib/age-stage-config";
 import { deductUnifiedEggStock } from "@/lib/egg-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -27,11 +32,11 @@ function generateOrderNumber(): string {
   return `ORD-${dateStr}-${randomSuffix}`;
 }
 
-function getUnitMultiplier(unit?: string): number {
+function getUnitMultiplier(unit?: string, trayCapacity: number = DEFAULT_EGG_TRAY_CAPACITY): number {
   const u = String(unit || "").trim().toLowerCase();
   if (u === "hali" || u === "হালি") return 4;
   if (u === "dozen" || u === "dorjon" || u === "ডজন") return 12;
-  if (u === "tray" || u === "khacha" || u === "খাঁচা") return 30;
+  if (u === "tray" || u === "khacha" || u === "খাঁচা") return trayCapacity;
   if (u === "mon" || u === "মণ" || u === "maund") return 40;
   if (u === "gram" || u === "গ্রাম") return 0.001;
   return 1;
@@ -50,13 +55,11 @@ export async function POST(req: NextRequest) {
     const {
       customer_id,
       order_no,
-      sub_total,
+      discount_type,
       delivery_charge,
       discount_amount,
       return_adjustment_amount,
       paid_amount,
-      due_amount,
-      previous_due_amount,
       order_note,
       invoice_date,
       payment_method,
@@ -73,15 +76,90 @@ export async function POST(req: NextRequest) {
         ? incomingItems
         : [];
 
-    const products = rawProducts.map((p: any) => ({
-      product_id: Number(p.product_id || 0),
-      quantity: parseFloat(String(p.quantity || 0)),
-      price: parseFloat(String(p.price || p.cost_price || 0)),
-      selling_price: parseFloat(String(p.selling_price || p.unit_price || p.price || 0)),
-      unit: p.unit || "Piece",
-      product_name: p.product_name || "পণ্য",
-      stock_source: p.stock_source || null,
-    }));
+    const deliveryChargeNum = Number(delivery_charge ?? 0);
+    const discountInputNum = Number(discount_amount ?? 0);
+    const returnAdjInputNum = Number(return_adjustment_amount ?? 0);
+    const paidAmountInputNum = Number(paid_amount ?? 0);
+
+    if (
+      !Number.isFinite(deliveryChargeNum) ||
+      deliveryChargeNum < 0 ||
+      !Number.isFinite(discountInputNum) ||
+      discountInputNum < 0 ||
+      !Number.isFinite(returnAdjInputNum) ||
+      returnAdjInputNum < 0 ||
+      !Number.isFinite(paidAmountInputNum) ||
+      paidAmountInputNum < 0
+    ) {
+      return NextResponse.json(
+        {
+          status: "fail",
+          message: "Delivery charge, discount, return adjustment, and paid amount must be finite non-negative numbers.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const parsedProducts: Array<{
+      product_id: number;
+      quantity: number;
+      price: number;
+      selling_price: number;
+      line_discount: number;
+      line_net: number;
+      unit: string;
+      product_name: string;
+      stock_source: {
+        source_type?: string;
+        source_id?: number;
+        egg_grade?: string;
+        fish_name?: string;
+        pond_name?: string;
+        fish_age?: string;
+        fish_weight?: string;
+      } | null;
+    }> = [];
+
+    for (const p of rawProducts) {
+      if (!p) continue;
+      const qty = Number(p.quantity ?? 0);
+      const costPrice = Number(p.price ?? p.cost_price ?? 0);
+      const sellingPrice = Number(p.selling_price ?? p.unit_price ?? p.price ?? 0);
+      const lineDisc = Number(p.line_discount ?? 0);
+
+      if (
+        !Number.isFinite(qty) ||
+        qty < 0 ||
+        !Number.isFinite(costPrice) ||
+        costPrice < 0 ||
+        !Number.isFinite(sellingPrice) ||
+        sellingPrice < 0 ||
+        !Number.isFinite(lineDisc) ||
+        lineDisc < 0
+      ) {
+        return NextResponse.json(
+          { status: "fail", message: "Cart item quantities, prices, and discounts must be valid non-negative numbers." },
+          { status: 400 }
+        );
+      }
+
+      const lineGross = round2(sellingPrice * qty);
+      const clampedLineDisc = round2(Math.min(lineGross, lineDisc));
+      const lineNet = round2(Math.max(0, lineGross - clampedLineDisc));
+      const effectiveUnitSellingPrice = qty > 0 && clampedLineDisc > 0 ? round2(lineNet / qty) : round2(sellingPrice);
+
+      parsedProducts.push({
+        product_id: Number(p.product_id || 0),
+        quantity: qty,
+        price: round2(costPrice),
+        selling_price: effectiveUnitSellingPrice,
+        line_discount: clampedLineDisc,
+        line_net: lineNet,
+        unit: p.unit || "Piece",
+        product_name: p.product_name || "পণ্য",
+        stock_source: p.stock_source || null,
+      });
+    }
 
     if (!customer_id) {
       return NextResponse.json(
@@ -90,10 +168,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const validItems = products.filter(
-      (item: any) =>
-        item &&
-        Number(item.quantity || 0) > 0 &&
+    const validItems = parsedProducts.filter(
+      (item) =>
+        item.quantity > 0 &&
         (item.product_id > 0 ||
           (item.stock_source &&
             (Number(item.stock_source.source_id) > 0 ||
@@ -107,6 +184,20 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+
+    // Server-side authoritative financial recalculation
+    const serverSubTotal = round2(validItems.reduce((sum, item) => sum + item.line_net, 0));
+    const serverDeliveryCharge = round2(deliveryChargeNum);
+    const normalizedDiscountType = String(discount_type || "flat").trim().toLowerCase() === "percent" ? "percent" : "flat";
+    const serverDiscountAmount =
+      normalizedDiscountType === "percent"
+        ? round2((serverSubTotal * Math.min(100, discountInputNum)) / 100)
+        : round2(Math.min(serverSubTotal, discountInputNum));
+    const netBeforeReturn = round2(Math.max(0, serverSubTotal - serverDiscountAmount + serverDeliveryCharge));
+    const serverReturnAdjustment = round2(Math.min(netBeforeReturn, returnAdjInputNum));
+    const serverNetPayable = round2(Math.max(0, netBeforeReturn - serverReturnAdjustment));
+    const serverPaidAmount = round2(paidAmountInputNum);
+    const serverDueAmount = round2(Math.max(0, serverNetPayable - serverPaidAmount));
 
     const orderNumber = order_no || generateOrderNumber();
     const invDate = invoice_date ? new Date(invoice_date) : getBangladeshDate();
@@ -172,8 +263,11 @@ export async function POST(req: NextRequest) {
         return match?.id || allUnits[0].id;
       };
 
+      const eggTrayCap = await getConfiguredEggTrayCapacity(tx);
+
       // Track items whose farm stock was already deducted via stock_source
       const sourceSyncedIndices = new Set<number>();
+      const eggSourceSyncedMap = new Map<number, bigint>(); // cart index -> created stock_movements.id
       const postSaleProductStockOverride = new Map<number, string>();
       const lineSourceMeta = new Map<
         number,
@@ -200,10 +294,19 @@ export async function POST(req: NextRequest) {
         customNote?: string;
       }> = [];
 
-      const customerRecord = await tx.customers.findUnique({
-        where: { id: BigInt(customer_id) },
-        select: { customer_name: true },
-      });
+      const lockedCustomers = await tx.$queryRaw<
+        Array<{ id: bigint; customer_name: string; previous_due_amount: string | null }>
+      >`SELECT id, customer_name, previous_due_amount FROM customers WHERE id = ${BigInt(customer_id)} FOR UPDATE`;
+      const customerRecord = lockedCustomers[0];
+      if (!customerRecord) {
+        throw new Error("নির্বাচিত কাস্টমার খুঁজে পাওয়া যায়নি!");
+      }
+      const serverPreviousDue = round2(parseFloat(customerRecord.previous_due_amount || "0") || 0);
+      if (serverPaidAmount > round2(serverNetPayable + serverPreviousDue) + 0.01) {
+        throw new Error(
+          `পরিশোধিত টাকা (${serverPaidAmount}) মোট বিল ও পূর্বের বকেয়ার (${round2(serverNetPayable + serverPreviousDue)}) চেয়ে বেশি হতে পারে না`
+        );
+      }
 
       // Step 0: Resolve & deduct farm stock for direct Stock-Table sales (EGG / CHICKEN / FISH / FISH_MANUAL)
       for (let i = 0; i < validItems.length; i++) {
@@ -213,13 +316,13 @@ export async function POST(req: NextRequest) {
 
         const rawQty = Number(item.quantity || 0);
         const u = String(item.unit || "").trim().toLowerCase();
-        const mult = getUnitMultiplier(item.unit);
+        const mult = getUnitMultiplier(item.unit, eggTrayCap);
 
         if (src.source_type === "EGG") {
           const reqPieces = Math.max(1, Math.round(rawQty * mult));
           const eggRes = await deductUnifiedEggStock(tx, {
             pieces: reqPieces,
-            unitPrice: reqPieces > 0 ? (rawQty * item.selling_price) / reqPieces : item.selling_price,
+            unitPrice: reqPieces > 0 ? round2((rawQty * item.selling_price) / reqPieces) : item.selling_price,
             referenceType: "ORDER",
             referenceNo: orderNumber,
             date: invDate,
@@ -228,7 +331,7 @@ export async function POST(req: NextRequest) {
             allowNegativeStock: false,
           });
           item.product_id = Number(eggRes.productId);
-          postSaleProductStockOverride.set(item.product_id, String(eggRes.remainingPieces));
+          eggSourceSyncedMap.set(i, eggRes.movementId);
           sourceSyncedIndices.add(i);
         } else if (src.source_type === "FISH_MANUAL") {
           const fishName = String(src.fish_name || item.product_name || "মাছ").trim();
@@ -357,9 +460,21 @@ export async function POST(req: NextRequest) {
           });
           sourceSyncedIndices.add(i);
         } else if (src.source_type === "CHICKEN") {
-          const flock = await tx.poultry_flocks.findUnique({
-            where: { id: BigInt(src.source_id) },
-          });
+          if (!src.source_id || Number(src.source_id) <= 0) {
+            throw new Error("মুরগির শেড আইডি আবশ্যক!");
+          }
+          const flockIdBig = BigInt(src.source_id);
+          const lockedFlocks = await tx.$queryRaw<
+            Array<{
+              id: bigint;
+              shed_name: string;
+              breed: string;
+              housing_date: Date;
+              current_birds_count: number;
+              note: string | null;
+            }>
+          >`SELECT id, shed_name, breed, housing_date, current_birds_count, note FROM poultry_flocks WHERE id = ${flockIdBig} FOR UPDATE`;
+          const flock = lockedFlocks[0];
           if (!flock) {
             throw new Error("নির্বাচিত মুরগির শেড পাওয়া যায়নি!");
           }
@@ -397,13 +512,12 @@ export async function POST(req: NextRequest) {
           let linkedProd = await tx.products.findFirst({
             where: { surface_finish: flockTag, status: { not: "deleted" } },
           });
-          const reqMoveQty = rawQty * mult;
           if (!linkedProd) {
             linkedProd = await tx.products.create({
               data: {
                 product_name: item.product_name || `${flock.breed} (${flock.shed_name})`,
                 product_code: [`PRD-CHK-${flock.id}-${Date.now().toString().slice(-3)}`],
-                quantity: String(Math.max(flock.current_birds_count, reqMoveQty)),
+                quantity: String(flock.current_birds_count),
                 cost_price: String(item.price || 0),
                 sell_price: String(item.selling_price || 220),
                 status: "active",
@@ -420,13 +534,6 @@ export async function POST(req: NextRequest) {
                     : "/images/products/chicken-medium.svg",
               },
             });
-          } else {
-            await tx.products.update({
-              where: { id: linkedProd.id },
-              data: {
-                quantity: String(Math.max(parseFloat(linkedProd.quantity || "0"), reqMoveQty)),
-              },
-            });
           }
           item.product_id = Number(linkedProd.id);
           postSaleProductStockOverride.set(item.product_id, String(nextBirds));
@@ -438,8 +545,13 @@ export async function POST(req: NextRequest) {
           });
           sourceSyncedIndices.add(i);
         } else if (src.source_type === "FISH") {
+          if (!src.source_id || Number(src.source_id) <= 0) {
+            throw new Error("মাছের ব্যাচ আইডি আবশ্যক!");
+          }
+          const batchIdBig = BigInt(src.source_id);
+          await tx.$queryRaw`SELECT id FROM fish_batches WHERE id = ${batchIdBig} FOR UPDATE`;
           const batch = await tx.fish_batches.findUnique({
-            where: { id: BigInt(src.source_id) },
+            where: { id: batchIdBig },
             include: { fish_ponds: true, fish_species: true },
           });
           if (!batch) {
@@ -497,9 +609,9 @@ export async function POST(req: NextRequest) {
             ? remainingBatchCostBefore
             : remainingBatchCostBefore *
               (batch.current_fish_count > 0 ? fishSold / batch.current_fish_count : 0);
-          const costPerKg = kgSold > 0 ? costAllocated / kgSold : 0;
+          const costPerKg = kgSold > 0 ? round2(costAllocated / kgSold) : 0;
           const avgWeightKg = fishSold > 0 ? kgSold / fishSold : 0;
-          const nextHarvestedCost = Number(batch.total_harvested_cost) + costAllocated;
+          const nextHarvestedCost = round2(Number(batch.total_harvested_cost) + costAllocated);
 
           await tx.fish_batches.update({
             where: { id: batch.id },
@@ -523,7 +635,6 @@ export async function POST(req: NextRequest) {
               ],
             },
           });
-          const reqMoveQty = rawQty * mult;
           if (!linkedProd) {
             linkedProd = await tx.products.create({
               data: {
@@ -531,7 +642,7 @@ export async function POST(req: NextRequest) {
                   item.product_name ||
                   `${batch.fish_species.species_name} (${batch.fish_ponds.pond_name})`,
                 product_code: [`PRD-FSH-${batch.id}-${Date.now().toString().slice(-3)}`],
-                quantity: String(Math.max(stageMetrics.dynamic_biomass_kg, reqMoveQty)),
+                quantity: String(stageMetrics.dynamic_biomass_kg),
                 cost_price: String(item.price || 0),
                 sell_price: String(item.selling_price || 240),
                 status: "active",
@@ -542,13 +653,6 @@ export async function POST(req: NextRequest) {
                 surface_finish: fishTag,
                 door_side: stageMetrics.avg_weight_display,
                 img_url: "/images/products/fish-rui.svg",
-              },
-            });
-          } else {
-            await tx.products.update({
-              where: { id: linkedProd.id },
-              data: {
-                quantity: String(Math.max(parseFloat(linkedProd.quantity || "0"), reqMoveQty)),
               },
             });
           }
@@ -580,7 +684,9 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const productIds = Array.from(new Set(validItems.map((item: any) => Number(item.product_id))));
+      const productIds = Array.from(
+        new Set(validItems.map((item: { product_id?: number | string }) => Number(item.product_id)))
+      );
 
       // 1. Lock affected product rows in ascending order
       await lockProductsAscending(productIds, tx);
@@ -597,52 +703,62 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // 3. Pre-validate stock availability for non-source-synced items
+      // 3. Pre-validate aggregated stock availability across duplicate lines for non-source-synced items
+      const aggregatedReqByProduct = new Map<string, { reqQty: number; isTiles: boolean; prodName: string }>();
       for (let i = 0; i < validItems.length; i++) {
         if (sourceSyncedIndices.has(i)) continue;
         const item = validItems[i];
-        const catInfo = categoryMap.get(String(item.product_id));
-        const rawQty = parseFloat(String(item.quantity || "0"));
-        const reqQty = rawQty * getUnitMultiplier(item.unit);
-        const prodName = catInfo?.product?.product_name || `Product #${item.product_id}`;
+        const key = String(item.product_id);
+        const catInfo = categoryMap.get(key);
+        const reqQty = Number(item.quantity || 0) * getUnitMultiplier(item.unit, eggTrayCap);
+        const prev = aggregatedReqByProduct.get(key);
+        aggregatedReqByProduct.set(key, {
+          reqQty: (prev?.reqQty || 0) + reqQty,
+          isTiles: Boolean(catInfo?.isTiles),
+          prodName: catInfo?.product?.product_name || `Product #${item.product_id}`,
+        });
+      }
 
-        if (catInfo?.isTiles) {
+      for (const [prodIdStr, reqInfo] of aggregatedReqByProduct.entries()) {
+        const pid = BigInt(prodIdStr);
+        if (reqInfo.isTiles) {
           const { availableStock } = await getAvailableStockWithPendingReservations(
-            item.product_id,
+            Number(prodIdStr),
             tx
           );
-          if (reqQty > availableStock) {
+          if (reqInfo.reqQty > availableStock + 0.0005) {
             throw new Error(
-              `Insufficient stock for "${prodName}". Available (after reservations): ${availableStock}, Requested: ${reqQty}`
+              `Insufficient stock for "${reqInfo.prodName}". Available (after reservations): ${availableStock}, Requested: ${reqInfo.reqQty}`
             );
           }
         } else {
-          const [currentProd]: any = await tx.$queryRawUnsafe(
+          const currentProds = await tx.$queryRawUnsafe<Array<{ quantity: string | null }>>(
             "SELECT quantity FROM products WHERE id = ?",
-            BigInt(item.product_id)
+            pid
           );
-          const physicalStock = parseFloat(currentProd?.quantity || "0");
-          if (reqQty > physicalStock) {
+          const currentProd = currentProds[0];
+          const physicalStock = parseFloat(currentProd?.quantity || "0") || 0;
+          if (reqInfo.reqQty > physicalStock + 0.0005) {
             throw new Error(
-              `Insufficient stock for "${prodName}". In Stock: ${physicalStock}, Requested: ${reqQty}`
+              `Insufficient stock for "${reqInfo.prodName}". In Stock: ${physicalStock}, Requested: ${reqInfo.reqQty}`
             );
           }
         }
       }
 
-      // 4. Create Order
+      // 4. Create Order using server-recalculated rounded totals
       const initialChallanStatus = hasTiles ? "PENDING" : "NOT_REQUIRED";
       const newOrder = await tx.orders.create({
         data: {
           customer_id: BigInt(customer_id),
           order_no: orderNumber,
-          sub_total: Number(sub_total || 0),
-          delivery_charge: Number(delivery_charge || 0),
-          discount_amount: Number(discount_amount || 0),
-          return_adjustment_amount: Number(return_adjustment_amount || 0),
-          paid_amount: Number(paid_amount || 0),
-          due_amount: Number(due_amount || 0),
-          previous_due_amount: Number(previous_due_amount || 0),
+          sub_total: serverSubTotal,
+          delivery_charge: serverDeliveryCharge,
+          discount_amount: serverDiscountAmount,
+          return_adjustment_amount: serverReturnAdjustment,
+          paid_amount: serverPaidAmount,
+          due_amount: serverDueAmount,
+          previous_due_amount: serverPreviousDue,
           order_note: order_note || null,
           invoice_date: invDate,
           user_id: BigInt(userId),
@@ -656,9 +772,9 @@ export async function POST(req: NextRequest) {
         const catInfo = categoryMap.get(String(item.product_id));
         const isTiles = !!catInfo?.isTiles;
         const lineState = isTiles ? "PENDING_CHALLAN" : "DEDUCTED_AT_INVOICE";
-        const rawQty = parseFloat(String(item.quantity || "0"));
+        const rawQty = Number(item.quantity || 0);
         const unitStr = String(item.unit || "").trim().toLowerCase();
-        const decrementQty = rawQty * getUnitMultiplier(item.unit);
+        const decrementQty = rawQty * getUnitMultiplier(item.unit, eggTrayCap);
 
         await tx.order_details.create({
           data: {
@@ -673,6 +789,17 @@ export async function POST(req: NextRequest) {
         });
 
         if (!isTiles) {
+          // For EGG unified sales, deductUnifiedEggStock() in Step 0 ALREADY deducted physical stock
+          // and recorded the single authoritative SALE_OUTWARD stock_movements row. Link reference_id only.
+          const eggMoveId = eggSourceSyncedMap.get(i);
+          if (eggMoveId !== undefined) {
+            await tx.stock_movements.update({
+              where: { id: eggMoveId },
+              data: { reference_id: newOrder.id },
+            });
+            continue;
+          }
+
           const srcMeta = lineSourceMeta.get(i);
           const metaTag = srcMeta
             ? srcMeta.sourceType === "CHICKEN"
@@ -685,7 +812,7 @@ export async function POST(req: NextRequest) {
               productId: item.product_id,
               movementType: "SALE_OUTWARD",
               quantity: Math.max(0.001, decrementQty),
-              unitPrice: parseFloat(String(item.selling_price || item.price || "0")),
+              unitPrice: round2(Number(item.selling_price || item.price || 0)),
               referenceType: "ORDER",
               referenceId: newOrder.id,
               referenceNo: orderNumber,
@@ -711,7 +838,10 @@ export async function POST(req: NextRequest) {
             if (prodRecord && typeof prodRecord.surface_finish === "string" && prodRecord.surface_finish.startsWith("FLOCK:")) {
               const fid = prodRecord.surface_finish.slice(6).trim();
               if (fid && !isNaN(Number(fid))) {
-                const targetFlock = await tx.poultry_flocks.findUnique({ where: { id: BigInt(fid) } });
+                const lockedFlocks = await tx.$queryRaw<
+                  Array<{ id: bigint; housing_date: Date; current_birds_count: number }>
+                >`SELECT id, housing_date, current_birds_count FROM poultry_flocks WHERE id = ${BigInt(fid)} FOR UPDATE`;
+                const targetFlock = lockedFlocks[0];
                 if (targetFlock) {
                   const flockAge = calculateAgeInMonthsAndDays(targetFlock.housing_date, new Date());
                   if (flockAge.totalDays >= 45) {
@@ -760,22 +890,18 @@ export async function POST(req: NextRequest) {
       await tx.order_payment_details.create({
         data: {
           order_id: newOrder.id,
-          paid_amount: Number(paid_amount || 0),
+          paid_amount: serverPaidAmount,
           transaction_id: transaction_id || null,
           payment_method: payment_method || "Cash",
-          payment_status: payment_status || (Number(due_amount || 0) <= 0 ? "Paid" : "Due"),
+          payment_status: payment_status || (serverDueAmount <= 0 ? "Paid" : "Due"),
           due_collection_date: invDate.toISOString().split("T")[0],
           user_id: BigInt(userId),
         },
       });
 
       // 7. Update Customer Party Ledger & Due Balance
-      const totalOrderValue =
-        Number(sub_total || 0) +
-        Number(delivery_charge || 0) -
-        Number(discount_amount || 0) -
-        Number(return_adjustment_amount || 0);
-      const paidNum = Number(paid_amount || 0);
+      const totalOrderValue = serverNetPayable;
+      const paidNum = serverPaidAmount;
 
       await recordPartyTransaction(
         {
@@ -815,8 +941,8 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // 9. Record Audit Log
-      const orderDueAmount = Math.max(0, totalOrderValue - paidNum);
+      // 9. Record Audit Log (cleanly rounded 2-decimal amounts)
+      const orderDueAmount = serverDueAmount;
       await logAudit(
         {
           userId,
@@ -824,10 +950,14 @@ export async function POST(req: NextRequest) {
           entityType: "POS / Sales",
           entityId: String(newOrder.id),
           newValues: {
-            description: `Created sales invoice "${orderNumber}" for ৳ ${totalOrderValue.toLocaleString()} (Paid: ৳ ${paidNum}, Due: ৳ ${orderDueAmount})`,
+            description: `Created sales invoice "${orderNumber}" for ৳ ${totalOrderValue.toFixed(2)} (Paid: ৳ ${paidNum.toFixed(2)}, Due: ৳ ${orderDueAmount.toFixed(2)})`,
             order_no: orderNumber,
+            sub_total: serverSubTotal,
+            discount_amount: serverDiscountAmount,
+            delivery_charge: serverDeliveryCharge,
             total: totalOrderValue,
             paid: paidNum,
+            due: orderDueAmount,
             customer_id,
           },
         },
@@ -836,6 +966,12 @@ export async function POST(req: NextRequest) {
 
       return {
         ...newOrder,
+        sub_total: serverSubTotal,
+        discount_amount: serverDiscountAmount,
+        delivery_charge: serverDeliveryCharge,
+        net_payable: serverNetPayable,
+        paid_amount: serverPaidAmount,
+        due_amount: serverDueAmount,
         has_tiles: hasTiles,
         challan_status: initialChallanStatus,
       };
@@ -846,13 +982,19 @@ export async function POST(req: NextRequest) {
       message: "Order created successfully",
       invoice_id: Number(result.id),
       order_no: result.order_no,
+      sub_total: result.sub_total,
+      discount_amount: result.discount_amount,
+      delivery_charge: result.delivery_charge,
+      net_payable: result.net_payable,
+      paid_amount: result.paid_amount,
+      due_amount: result.due_amount,
       has_tiles: result.has_tiles,
       challan_status: result.challan_status,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Order Creation Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Order creation failed" },
+      { status: "fail", message: getErrorMessage(error, "Order creation failed") },
       { status: 500 }
     );
   }

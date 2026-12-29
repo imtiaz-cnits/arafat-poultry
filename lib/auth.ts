@@ -15,24 +15,10 @@ function parsePermissions(raw: string | null | undefined): Record<string, boolea
   }
 }
 
-async function findFallbackAdmin() {
-  const defaultAdmin = await prisma.users.findFirst({
-    where: {
-      role: { in: ["admin", "super_admin"] },
-      status: "approved",
-    },
-    orderBy: { id: "asc" },
-  });
-  if (!defaultAdmin) return null;
-  return {
-    ...defaultAdmin,
-    id: Number(defaultAdmin.id),
-    permissions: parsePermissions(defaultAdmin.permissions),
-  };
+function getJwtSecret(): string | null {
+  const secret = process.env.JWT_SECRET?.trim();
+  return secret && secret.length > 0 ? secret : null;
 }
-
-const JWT_SECRET = process.env.JWT_SECRET || "arafat_poultry_fisheries_jwt_secret_key_prod_2026_x89k2m#v9!";
-const OLD_JWT_SECRET = "runa_traders_super_secret_jwt_key_2026_codenext_it";
 
 export interface TokenPayload {
   userId: number;
@@ -62,47 +48,51 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
  * Sign JWT token - 24 Hours expiry
  */
 export function signToken(payload: TokenPayload): string {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: "24h" });
+  const secret = getJwtSecret();
+  if (!secret) {
+    throw new Error("JWT_SECRET environment variable is not configured.");
+  }
+  return jwt.sign(payload, secret, { algorithm: "HS256", expiresIn: "24h" });
 }
 
 /**
- * Verify JWT token with support for current and legacy secrets, and payload decoding fallback
+ * Verify JWT token strictly using configured JWT_SECRET (no unverified decode fallback)
  */
 export function verifyToken(token: string): TokenPayload | null {
+  if (!token || typeof token !== "string") return null;
+  const secret = getJwtSecret();
+  if (!secret) return null;
+
   try {
-    return jwt.verify(token, JWT_SECRET) as TokenPayload;
+    const decoded = jwt.verify(token, secret, { algorithms: ["HS256"] }) as jwt.JwtPayload;
+    if (!decoded || typeof decoded !== "object") return null;
+    const rawUserId = decoded.userId ?? (decoded as Record<string, unknown>).id;
+    const userId = Number(rawUserId);
+    if (!Number.isInteger(userId) || userId <= 0) return null;
+
+    return {
+      userId,
+      email: typeof decoded.email === "string" ? decoded.email : null,
+      name: typeof decoded.name === "string" ? decoded.name : "",
+      role: typeof decoded.role === "string" ? decoded.role : "",
+    };
   } catch {
-    try {
-      return jwt.verify(token, OLD_JWT_SECRET) as TokenPayload;
-    } catch {
-      try {
-        const decoded = jwt.decode(token) as any;
-        if (decoded && (decoded.userId || decoded.id)) {
-          return {
-            userId: Number(decoded.userId || decoded.id),
-            email: decoded.email || null,
-            name: decoded.name || "",
-            role: decoded.role || "admin",
-          };
-        }
-      } catch {}
-      return null;
-    }
+    return null;
   }
 }
 
 /**
- * Get authenticated user from request (checks Authorization header, Cookies, and reliable fallback)
+ * Get authenticated user from request (fail-closed: returns null when unauthenticated or invalid)
  */
 export async function getAuthUser(req?: NextRequest) {
   try {
     let token: string | undefined;
 
     if (req) {
-      const authHeader = req.headers.get("authorization");
+      const authHeader = req.headers?.get?.("authorization");
       if (authHeader && authHeader.startsWith("Bearer ")) {
-        token = authHeader.substring(7);
-      } else {
+        token = authHeader.substring(7).trim();
+      } else if (req.cookies && typeof req.cookies.get === "function") {
         token = req.cookies.get("token")?.value;
       }
     } else {
@@ -110,23 +100,21 @@ export async function getAuthUser(req?: NextRequest) {
         const cookieStore = await cookies();
         token = cookieStore.get("token")?.value;
       } catch {
-        // Fallback to active admin below
+        return null;
       }
     }
 
     if (!token) {
-      return await findFallbackAdmin();
+      return null;
     }
 
     const payload = verifyToken(token);
-    const userId = payload?.userId || (payload as any)?.id;
-
-    if (!userId) {
-      return await findFallbackAdmin();
+    if (!payload?.userId) {
+      return null;
     }
 
     const user = await prisma.users.findUnique({
-      where: { id: BigInt(userId) },
+      where: { id: BigInt(payload.userId) },
       select: {
         id: true,
         name: true,
@@ -140,7 +128,7 @@ export async function getAuthUser(req?: NextRequest) {
     });
 
     if (!user || user.status !== "approved") {
-      return await findFallbackAdmin();
+      return null;
     }
 
     return {
@@ -150,12 +138,15 @@ export async function getAuthUser(req?: NextRequest) {
     };
   } catch (error) {
     console.error("Auth check failed:", error);
-    try {
-      return await findFallbackAdmin();
-    } catch {}
     return null;
   }
 }
+
+export type AuthUser = NonNullable<Awaited<ReturnType<typeof getAuthUser>>>;
+
+export type RequireAuthResult =
+  | { user: AuthUser; errorResponse?: undefined }
+  | { user: AuthUser | null; errorResponse: NextResponse };
 
 export interface RequireAuthOptions {
   requiredRole?: string | string[];
@@ -169,7 +160,7 @@ export interface RequireAuthOptions {
 export async function requireAuth(
   req?: NextRequest,
   options?: RequireAuthOptions
-): Promise<{ user: any; errorResponse?: NextResponse }> {
+): Promise<RequireAuthResult> {
   const user = await getAuthUser(req);
   if (!user) {
     return {

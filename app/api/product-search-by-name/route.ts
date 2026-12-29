@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { requireAuth } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +36,7 @@ async function handleSearch(query: string) {
       }
     }
 
-    let displayName = p.product_name;
+    const displayName = p.product_name;
 
     return {
       id: Number(p.id),
@@ -64,6 +65,8 @@ async function handleSearch(query: string) {
 }
 
 export async function GET(req: NextRequest) {
+  const authResult = await requireAuth(req);
+  if (authResult.errorResponse) return authResult.errorResponse;
   const { searchParams } = new URL(req.url);
   const query = searchParams.get("query") || searchParams.get("q") || "";
   return handleSearch(query);
@@ -71,6 +74,8 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const body = await req.json();
     const query = body.query || body.q || "";
     return handleSearch(query);

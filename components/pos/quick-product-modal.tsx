@@ -1,15 +1,14 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import {
   X,
   Loader2,
   Barcode,
-  Layers,
   PlusCircle,
 } from "lucide-react";
-import { POPULAR_TILE_SIZES, TILE_GRADES, SURFACE_FINISHES, autoCalculateSqftPerBox } from "@/lib/tiles-calculator";
 import { CustomSelect } from "@/components/ui/custom-select";
+import { getErrorMessage } from "@/lib/error-utils";
 
 interface QuickProductModalProps {
   isOpen: boolean;
@@ -17,18 +16,22 @@ interface QuickProductModalProps {
   categories: Array<{ id: number; category_name: string }>;
   brands: Array<{ id: number; name: string }>;
   units: Array<{ id: number; unit_name: string }>;
-  onProductCreated: (product: any) => void;
+  onProductCreated(product: Record<string, unknown>): void;
 }
 
-export function QuickProductModal({
-  isOpen,
+export function QuickProductModal(props: QuickProductModalProps) {
+  if (!props.isOpen) return null;
+  return <QuickProductModalInner {...props} />;
+}
+
+function QuickProductModalInner({
   onClose,
   categories,
   brands,
   units,
   onProductCreated,
 }: QuickProductModalProps) {
-  const [formData, setFormData] = useState({
+  const [formData, setFormData] = useState(() => ({
     product_name: "",
     product_code: "",
     cost_price: "",
@@ -39,42 +42,13 @@ export function QuickProductModal({
     pcs_per_box: "",
     grade: "",
     surface_finish: "",
-    brand_id: "",
-    category_id: "",
-    unit_id: "",
-  });
+    brand_id: brands[0]?.id ? String(brands[0].id) : "",
+    category_id: categories[0]?.id ? String(categories[0].id) : "",
+    unit_id: units[0]?.id ? String(units[0].id) : "",
+  }));
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Initialize and reset whenever modal opens
-  useEffect(() => {
-    if (isOpen) {
-      const defaultCat = categories[0];
-      const defaultUnitId = units[0]?.id ? String(units[0].id) : "";
-
-      setFormData({
-        product_name: "",
-        product_code: "",
-        cost_price: "",
-        sell_price: "",
-        quantity: "10",
-        tile_size: "",
-        sqft_per_box: "",
-        pcs_per_box: "",
-        grade: "",
-        surface_finish: "",
-        brand_id: brands[0]?.id ? String(brands[0].id) : "",
-        category_id: defaultCat?.id ? String(defaultCat.id) : "",
-        unit_id: defaultUnitId,
-      });
-      setError(null);
-    }
-  }, [isOpen, categories, brands, units]);
-
-  if (!isOpen) return null;
-
-  const isTilesCategory = false;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -104,11 +78,11 @@ export function QuickProductModal({
         brand_id: Number(formData.brand_id || (brands[0]?.id ? String(brands[0].id) : 1)),
         category_id: Number(formData.category_id || (categories[0]?.id ? String(categories[0].id) : 1)),
         unit_id: formData.unit_id ? Number(formData.unit_id) : null,
-        tile_size: isTilesCategory ? (formData.tile_size || null) : null,
-        sqft_per_box: isTilesCategory && formData.sqft_per_box ? Number(formData.sqft_per_box) : null,
-        pcs_per_box: isTilesCategory && formData.pcs_per_box ? Number(formData.pcs_per_box) : null,
-        grade: isTilesCategory ? (formData.grade || null) : null,
-        surface_finish: isTilesCategory ? (formData.surface_finish || null) : null,
+        tile_size: null,
+        sqft_per_box: null,
+        pcs_per_box: null,
+        grade: null,
+        surface_finish: null,
       };
 
       const res = await fetch("/api/products", {
@@ -126,8 +100,8 @@ export function QuickProductModal({
 
       onProductCreated(data.data);
       onClose();
-    } catch (err: any) {
-      setError(err?.message || "An error occurred while saving product");
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "An error occurred while saving product"));
     } finally {
       setLoading(false);
     }

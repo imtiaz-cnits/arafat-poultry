@@ -53,7 +53,13 @@ export default function BrandsPage() {
   }
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadData();
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   function handleOpenCreate() {
@@ -98,8 +104,8 @@ export default function BrandsPage() {
       );
       setCurrentPage(1);
       loadData();
-    } catch (err: any) {
-      setError(err?.message || "An error occurred");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "An error occurred");
     } finally {
       setSubmitting(false);
     }

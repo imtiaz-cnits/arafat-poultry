@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useState, useMemo, useRef } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import {
   Fish,
   Search,
@@ -95,6 +96,7 @@ export default function FishPage() {
   const [editRecord, setEditRecord] = useState<FishRecord | null>(null);
   const [deleteRecord, setDeleteRecord] = useState<FishRecord | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submitInFlightRef = useRef(false);
 
   // Due Collection Modal state
   const [dueTarget, setDueTarget] = useState<FishRecord | null>(null);
@@ -119,7 +121,7 @@ export default function FishPage() {
     note: "",
   });
 
-  const fetchFishData = async () => {
+  const fetchFishData = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch("/api/fish", { cache: "no-store" });
@@ -134,11 +136,17 @@ export default function FishPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [showToast]);
 
   useEffect(() => {
-    fetchFishData();
-  }, []);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void fetchFishData();
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchFishData]);
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -159,10 +167,15 @@ export default function FishPage() {
   }, [records, searchQuery, unitFilter]);
 
   useEffect(() => {
-    setPage(1);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) setPage(1);
+    });
+    return () => {
+      active = false;
+    };
   }, [searchQuery, unitFilter]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
   const paginatedRecords = useMemo(() => {
     const start = (page - 1) * pageSize;
     return filteredRecords.slice(start, start + pageSize);
@@ -228,6 +241,8 @@ export default function FishPage() {
       return;
     }
 
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setSubmitting(true);
     try {
       const res = await fetch("/api/fish/harvest", {
@@ -258,12 +273,14 @@ export default function FishPage() {
     } catch {
       showToast("সার্ভার ত্রুটি ঘটেছে", "error");
     } finally {
+      submitInFlightRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteRecord) return;
+    if (!deleteRecord || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setSubmitting(true);
     try {
       const res = await fetch(`/api/fish/harvest?id=${deleteRecord.id}`, {
@@ -281,6 +298,7 @@ export default function FishPage() {
     } catch {
       showToast("সার্ভার ত্রুটি ঘটেছে", "error");
     } finally {
+      submitInFlightRef.current = false;
       setSubmitting(false);
     }
   };
@@ -309,6 +327,8 @@ export default function FishPage() {
       return;
     }
 
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setCollectingDue(true);
     try {
       const res = await fetch("/api/customers/due-collection", {
@@ -336,6 +356,7 @@ export default function FishPage() {
     } catch {
       showToast("সার্ভার ত্রুটি ঘটেছে", "error");
     } finally {
+      submitInFlightRef.current = false;
       setCollectingDue(false);
     }
   };
@@ -1291,9 +1312,11 @@ export default function FishPage() {
             {/* Company / Project Title Header */}
             <div className="text-center pb-3 border-b-2 border-slate-800">
               <div className="flex justify-center mb-1.5">
-                <img
+                <Image
                   src="/logo1.png"
                   alt="Arafat Poultry & Fisheries"
+                  width={48}
+                  height={48}
                   className="w-12 h-12 object-contain"
                 />
               </div>

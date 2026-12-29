@@ -1,17 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
-import { getAccountByPaymentMethod, recordFinancialTransaction } from "@/lib/financial-service";
+import {
+  getAccountByPaymentMethod,
+  parseFiniteNonNegative,
+  parsePositiveIntId,
+  recordFinancialTransaction,
+  round2,
+  toDhakaDateColumn,
+} from "@/lib/financial-service";
+import { allocatePaymentToCustomerOrders } from "@/lib/party-ledger-service";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    const user = await getAuthUser(req);
-    const fallbackUser = await prisma.users.findFirst({ select: { id: true } });
-    const userId = user?.id || (fallbackUser ? Number(fallbackUser.id) : 7);
+    const authResult = await requireAuth(req, { requiredPermission: "customers" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = BigInt(authResult.user.id);
 
     const body = await req.json();
     const {
@@ -24,174 +32,112 @@ export async function POST(req: NextRequest) {
       note,
     } = body;
 
-    if (!customer_id || !paid_amount) {
+    const custId = parsePositiveIntId(customer_id);
+    if (!custId) {
       return NextResponse.json(
-        { status: "fail", message: "Customer and payment amount are required!" },
+        { status: "fail", message: "Valid customer ID is required!" },
         { status: 400 }
       );
     }
 
-    const custId = BigInt(customer_id);
-    const paidNum = Math.max(0, parseFloat(String(paid_amount || "0")));
-    const discNum = Math.max(0, parseFloat(String(discount_amount || "0")));
-    const totalDeduction = paidNum + discNum;
-    const colDate = body.due_collection_date ? new Date(body.due_collection_date) : new Date();
-    const colDateStr = colDate.toISOString().split("T")[0];
+    const parsedPaid = parseFiniteNonNegative(paid_amount, 0);
+    const parsedDisc = parseFiniteNonNegative(discount_amount, 0);
+    if (parsedPaid === null || parsedDisc === null) {
+      return NextResponse.json(
+        { status: "fail", message: "Paid and discount amounts must be non-negative finite numbers!" },
+        { status: 400 }
+      );
+    }
+
+    const paidNum = round2(parsedPaid);
+    const discNum = round2(parsedDisc);
+    const totalDeduction = round2(paidNum + discNum);
+    if (totalDeduction <= 0) {
+      return NextResponse.json(
+        { status: "fail", message: "Either paid amount or discount amount must be greater than zero!" },
+        { status: 400 }
+      );
+    }
+
+    let targetOrderId: bigint | null = null;
+    if (order_id !== undefined && order_id !== null && order_id !== "") {
+      targetOrderId = parsePositiveIntId(order_id);
+      if (!targetOrderId) {
+        return NextResponse.json({ status: "fail", message: "Invalid order ID!" }, { status: 400 });
+      }
+    }
+
+    if (body.due_collection_date && isNaN(new Date(body.due_collection_date).getTime())) {
+      return NextResponse.json({ status: "fail", message: "Invalid collection date!" }, { status: 400 });
+    }
+    const colDate = toDhakaDateColumn(body.due_collection_date);
 
     const result = await prisma.$transaction(async (tx) => {
-      const customer = await tx.customers.findUnique({
-        where: { id: custId },
-      });
+      // Lock customer row FOR UPDATE before reading/updating balance
+      const lockedCustomers = await tx.$queryRaw<
+        Array<{
+          id: bigint;
+          customer_id: string | null;
+          customer_name: string;
+          previous_due_amount: string | null;
+        }>
+      >`SELECT id, customer_id, customer_name, previous_due_amount FROM customers WHERE id = ${custId} FOR UPDATE`;
+      const customer = lockedCustomers[0];
 
       if (!customer) {
-        throw new Error("Customer not found");
+        throw new Error("NOT_FOUND");
       }
 
-      const prevDue = parseFloat(customer.previous_due_amount || "0");
-      const newCustomerDue = Number(Math.max(0, prevDue - totalDeduction).toFixed(2));
+      const prevDue = round2(parseFloat(customer.previous_due_amount || "0") || 0);
+      const newCustomerDue = round2(Math.max(0, prevDue - totalDeduction));
 
       // 1. Update customer previous due amount
       await tx.customers.update({
         where: { id: custId },
         data: {
-          previous_due_amount: String(newCustomerDue),
+          previous_due_amount: newCustomerDue.toFixed(2),
         },
       });
 
-      // 2. Create customer_payment_details record
+      // 2. Create customer_payment_details record with clean 2-decimal snapshots
       const paymentDetail = await tx.customer_payment_details.create({
         data: {
           customer_id: custId,
-          paid_amount: String(paidNum),
-          discount_amount: String(discNum),
-          due_amount: String(newCustomerDue),
-          previous_due_amount: String(prevDue),
+          paid_amount: paidNum.toFixed(2),
+          discount_amount: discNum.toFixed(2),
+          due_amount: newCustomerDue.toFixed(2),
+          previous_due_amount: prevDue.toFixed(2),
           payment_method: payment_method || "Cash",
           transaction_id: transaction_id || null,
           payment_status: newCustomerDue <= 0 ? "Paid" : "Partial",
           due_collection_date: colDate,
-          user_id: BigInt(userId),
+          user_id: userId,
         },
       });
 
-      // 3. Allocate payment & discount to target order (if provided) and FIFO across oldest unpaid orders
-      let remainingPaid = paidNum;
-      let remainingDiscount = discNum;
-      const allocatedInvoiceNos: string[] = [];
-
-      const applyToOrder = async (ord: {
-        id: bigint;
-        order_no: string | null;
-        paid_amount: any;
-        due_amount: any;
-        discount_amount: any;
-      }) => {
-        const currentDue = Number(ord.due_amount || 0);
-        if (currentDue <= 0 || (remainingPaid <= 0 && remainingDiscount <= 0)) return;
-
-        const currentPaid = Number(ord.paid_amount || 0);
-        const currentDisc = Number(ord.discount_amount || 0);
-
-        const paidAlloc = Number(Math.min(remainingPaid, currentDue).toFixed(2));
-        const dueAfterPaid = Number(Math.max(0, currentDue - paidAlloc).toFixed(2));
-        const discAlloc = Number(Math.min(remainingDiscount, dueAfterPaid).toFixed(2));
-        const totalAlloc = Number((paidAlloc + discAlloc).toFixed(2));
-
-        if (totalAlloc <= 0) return;
-
-        const newOrderPaid = Number((currentPaid + paidAlloc).toFixed(2));
-        const newOrderDue = Number(Math.max(0, currentDue - totalAlloc).toFixed(2));
-        const newOrderDisc = Number((currentDisc + discAlloc).toFixed(2));
-
-        await tx.orders.update({
-          where: { id: ord.id },
-          data: {
-            paid_amount: newOrderPaid,
-            due_amount: newOrderDue,
-            ...(discAlloc > 0 ? { discount_amount: newOrderDisc } : {}),
-          },
-        });
-
-        if (paidAlloc > 0) {
-          await tx.order_payment_details.create({
-            data: {
-              order_id: ord.id,
-              paid_amount: paidAlloc,
-              payment_method: payment_method || "Cash",
-              transaction_id: transaction_id || null,
-              payment_status: newOrderDue <= 0 ? "Paid" : "Partial",
-              due_collection_date: colDateStr,
-              user_id: BigInt(userId),
-            },
-          });
-        }
-
-        allocatedInvoiceNos.push(ord.order_no || `#${ord.id}`);
-        remainingPaid = Number(Math.max(0, remainingPaid - paidAlloc).toFixed(2));
-        remainingDiscount = Number(Math.max(0, remainingDiscount - discAlloc).toFixed(2));
-      };
-
-      if (order_id) {
-        const targetOrder = await tx.orders.findUnique({
-          where: { id: BigInt(order_id) },
-          select: { id: true, order_no: true, paid_amount: true, due_amount: true, discount_amount: true },
-        });
-        if (targetOrder) {
-          await applyToOrder(targetOrder);
-        }
-      }
-
-      if (remainingPaid > 0 || remainingDiscount > 0) {
-        const unpaidOrders = await tx.orders.findMany({
-          where: {
-            customer_id: custId,
-            due_amount: { gt: 0 },
-            ...(order_id ? { id: { not: BigInt(order_id) } } : {}),
-          },
-          orderBy: { id: "asc" },
-          select: { id: true, order_no: true, paid_amount: true, due_amount: true, discount_amount: true },
-        });
-
-        for (const ord of unpaidOrders) {
-          if (remainingPaid <= 0 && remainingDiscount <= 0) break;
-          await applyToOrder(ord);
-        }
-      }
-
-      // 3b. Reconcile any remaining historical order due drift so sum(orders.due_amount) <= newCustomerDue
-      const postUnpaidOrders = await tx.orders.findMany({
-        where: { customer_id: custId, due_amount: { gt: 0 } },
-        orderBy: { id: "asc" },
-        select: { id: true, paid_amount: true, due_amount: true },
+      // 3. Allocate payment & discount FIFO across unpaid orders
+      const allocatedInvoiceNos = await allocatePaymentToCustomerOrders(tx, {
+        customerId: custId,
+        paidAmount: paidNum,
+        discountAmount: discNum,
+        targetOrderId,
+        newCustomerDue,
+        paymentMethod: payment_method,
+        transactionId: transaction_id,
+        collectionDate: colDate,
+        userId,
       });
-      const postOrdersDueSum = postUnpaidOrders.reduce((s, o) => s + Number(o.due_amount || 0), 0);
-      let drift = Number(Math.max(0, postOrdersDueSum - newCustomerDue).toFixed(2));
-      if (drift > 0.005) {
-        for (const ord of postUnpaidOrders) {
-          if (drift <= 0.005) break;
-          const curDue = Number(ord.due_amount || 0);
-          const curPaid = Number(ord.paid_amount || 0);
-          const alloc = Number(Math.min(drift, curDue).toFixed(2));
-          await tx.orders.update({
-            where: { id: ord.id },
-            data: {
-              paid_amount: Number((curPaid + alloc).toFixed(2)),
-              due_amount: Number(Math.max(0, curDue - alloc).toFixed(2)),
-            },
-          });
-          drift = Number(Math.max(0, drift - alloc).toFixed(2));
-        }
-      }
 
-      // 4. Record Party Ledger Entry (chronological balance sync without double-deducting customer due)
+      // 4. Record Party Ledger Entry
       const invSuffix = allocatedInvoiceNos.length > 0 ? ` | ইনভয়েস: ${allocatedInvoiceNos.join(", ")}` : "";
-      const ledgerNote = [
-        `বকেয়া আদায় (${payment_method || "Cash"})`,
-        discNum > 0 ? `ডিসকাউন্ট: ৳${discNum.toFixed(2)}` : "",
-        note && String(note).trim() ? String(note).trim() : "",
-      ]
-        .filter(Boolean)
-        .join(" | ") + invSuffix;
+      const ledgerNote =
+        [
+          `বকেয়া আদায় (${payment_method || "Cash"})`,
+          discNum > 0 ? `ডিসকাউন্ট: ৳${discNum.toFixed(2)}` : "",
+          note && String(note).trim() ? String(note).trim() : "",
+        ]
+          .filter(Boolean)
+          .join(" | ") + invSuffix;
 
       await tx.party_ledger_entries.create({
         data: {
@@ -206,31 +152,30 @@ export async function POST(req: NextRequest) {
           balance: new Prisma.Decimal(newCustomerDue.toFixed(2)),
           date: colDate,
           note: ledgerNote,
-          user_id: BigInt(userId),
+          user_id: userId,
         },
       });
 
-      // 5. Record Financial Account Inflow
+      // 5. Record Financial Account Inflow strictly inside the same transaction (no silent catch!)
       if (paidNum > 0) {
-        try {
-          const account = await getAccountByPaymentMethod(payment_method || "Cash", tx);
-          if (account) {
-            await recordFinancialTransaction(
-              {
-                accountId: account.id,
-                transactionType: "INFLOW",
-                amount: paidNum,
-                referenceType: "DUE_COLLECTION",
-                referenceId: paymentDetail.id,
-                referenceNo: transaction_id || `DUE-${paymentDetail.id}`,
-                date: colDate,
-                note: `Customer Due Collection from ${customer.customer_name}${invSuffix}`,
-                userId,
-              },
-              tx
-            );
-          }
-        } catch {}
+        const account = await getAccountByPaymentMethod(payment_method || "Cash", tx);
+        if (!account) {
+          throw new Error("জমার আর্থিক অ্যাকাউন্ট পাওয়া যায়নি");
+        }
+        await recordFinancialTransaction(
+          {
+            accountId: account.id,
+            transactionType: "INFLOW",
+            amount: paidNum,
+            referenceType: "DUE_COLLECTION",
+            referenceId: paymentDetail.id,
+            referenceNo: transaction_id || `DUE-${paymentDetail.id}`,
+            date: colDate,
+            note: `Customer Due Collection from ${customer.customer_name}${invSuffix}`,
+            userId,
+          },
+          tx
+        );
       }
 
       return {
@@ -241,14 +186,16 @@ export async function POST(req: NextRequest) {
       };
     });
 
-    await recordActivity({
-      req,
-      userId,
-      action: "DUE_COLLECTION",
-      module: "Customers & Dues",
-      entityId: String(customer_id),
-      description: `Collected customer due: ৳ ${paidNum.toLocaleString()} from "${result.customerName}" (${result.customerCode}). Remaining Due: ৳ ${result.newCustomerDue}. Method: ${payment_method || "Cash"}.`,
-    });
+    try {
+      await recordActivity({
+        req,
+        userId: Number(userId),
+        action: "DUE_COLLECTION",
+        module: "Customers & Dues",
+        entityId: String(customer_id),
+        description: `Collected customer due: ৳ ${paidNum.toLocaleString()} (Discount: ৳ ${discNum.toLocaleString()}) from "${result.customerName}" (${result.customerCode}). Remaining Due: ৳ ${result.newCustomerDue}. Method: ${payment_method || "Cash"}.`,
+      });
+    } catch {}
 
     return NextResponse.json({
       status: "success",
@@ -256,10 +203,14 @@ export async function POST(req: NextRequest) {
       new_due_amount: result.newCustomerDue,
       allocated_invoices: result.allocatedInvoiceNos,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : "";
+    if (msg === "NOT_FOUND") {
+      return NextResponse.json({ status: "fail", message: "Customer not found" }, { status: 404 });
+    }
     console.error("Customer Due Collection Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to collect due" },
+      { status: "fail", message: msg || "Failed to collect due" },
       { status: 500 }
     );
   }

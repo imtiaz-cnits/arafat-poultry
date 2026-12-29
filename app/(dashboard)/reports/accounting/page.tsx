@@ -1,31 +1,22 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
+import { safeFetchJson } from "@/lib/client-fetch";
 import {
   Scale,
-  Calendar,
   DollarSign,
   TrendingUp,
-  TrendingDown,
-  Layers,
-  Wallet,
   ArrowDownLeft,
   ArrowUpRight,
   Boxes,
-  Users,
   Building2,
   CheckCircle2,
-  AlertCircle,
-  FileText,
   Printer,
-  Download,
   Loader2,
   X,
-  Plus,
   Egg,
   Fish,
 } from "lucide-react";
-import { exportReportToPdf } from "@/lib/pdf-export";
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomDatePicker, CustomSelect, useToast , PageSkeleton } from "@/components/ui";
 
@@ -142,21 +133,6 @@ interface PayablesData {
 }
 
 export default function ConsolidatedAccountingPage() {
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
-
-  async function handleDownloadPdf() {
-    setDownloadingPdf(true);
-    try {
-      await exportReportToPdf(".print-only", {
-        filename: "consolidated-accounting-report-" + new Date().toISOString().slice(0, 10),
-      });
-    } catch (err) {
-      console.error("PDF download failed:", err);
-    } finally {
-      setDownloadingPdf(false);
-    }
-  }
-
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<
@@ -197,50 +173,78 @@ export default function ConsolidatedAccountingPage() {
   const [recDate, setRecDate] = useState<string>(todayStr);
   const [recNote, setRecNote] = useState("");
 
-  const loadAllReports = async () => {
+  const voucherSubmitRef = useRef(false);
+
+  const loadPnlReport = useCallback(async (signal?: AbortSignal) => {
+    const res = await safeFetchJson(`/api/accounting/pnl?start_date=${startDate}&end_date=${endDate}`, {
+      signal,
+    });
+    if (res.aborted) return;
+    if (res.ok && res.data?.status === "success") {
+      setPnlData(res.data.data.consolidated);
+    } else if (res.errorMessage) {
+      toast.error(res.errorMessage || "রিপোর্ট লোড করা যায়নি");
+    }
+  }, [startDate, endDate, toast]);
+
+  const loadBalancesAndValuation = useCallback(async (signal?: AbortSignal) => {
+    const [reconRes, invRes, recRes, payRes] = await Promise.all([
+      safeFetchJson(`/api/accounting/cash-reconciliation`, { signal }),
+      safeFetchJson(`/api/accounting/inventory-valuation`, { signal }),
+      safeFetchJson(`/api/accounting/receivables`, { signal }),
+      safeFetchJson(`/api/accounting/payables`, { signal }),
+    ]);
+    if (reconRes.aborted || invRes.aborted || recRes.aborted || payRes.aborted) return;
+    if (reconRes.ok && reconRes.data?.status === "success") setReconData(reconRes.data.data);
+    if (invRes.ok && invRes.data?.status === "success") setInventoryData(invRes.data.data);
+    if (recRes.ok && recRes.data?.status === "success") setReceivablesData(recRes.data.data);
+    if (payRes.ok && payRes.data?.status === "success") setPayablesData(payRes.data.data);
+  }, []);
+
+  const loadAllReports = useCallback(async () => {
     try {
       setLoading(true);
-      const [pnlRes, reconRes, invRes, recRes, payRes] = await Promise.all([
-        fetch(`/api/accounting/pnl?start_date=${startDate}&end_date=${endDate}`),
-        fetch(`/api/accounting/cash-reconciliation`),
-        fetch(`/api/accounting/inventory-valuation`),
-        fetch(`/api/accounting/receivables`),
-        fetch(`/api/accounting/payables`),
-      ]);
-
-      const [pnlJson, reconJson, invJson, recJson, payJson] = await Promise.all([
-        pnlRes.json(),
-        reconRes.json(),
-        invRes.json(),
-        recRes.json(),
-        payRes.json(),
-      ]);
-
-      if (pnlJson.status === "success") setPnlData(pnlJson.data.consolidated);
-      if (reconJson.status === "success") setReconData(reconJson.data);
-      if (invJson.status === "success") setInventoryData(invJson.data);
-      if (recJson.status === "success") setReceivablesData(recJson.data);
-      if (payJson.status === "success") setPayablesData(payJson.data);
-    } catch (err: any) {
-      toast.error(err.message || "রিপোর্ট লোড করা যায়নি");
+      await Promise.all([loadPnlReport(), loadBalancesAndValuation()]);
     } finally {
       setLoading(false);
     }
-  };
+  }, [loadPnlReport, loadBalancesAndValuation]);
 
+  // Date-independent accounting statements run once on mount
   useEffect(() => {
-    loadAllReports();
-  }, [startDate, endDate]);
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadBalancesAndValuation(controller.signal);
+      }
+    });
+    return () => controller.abort();
+  }, [loadBalancesAndValuation]);
+
+  // P&L re-fetches cleanly when the date range changes
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (controller.signal.aborted) return;
+      setLoading(true);
+      void loadPnlReport(controller.signal).finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    });
+    return () => controller.abort();
+  }, [loadPnlReport]);
 
   const handlePaymentVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (voucherSubmitRef.current) return;
     if (!payAmount || Number(payAmount) <= 0) {
       toast.error("সঠিক টাকার পরিমাণ প্রদান করুন");
       return;
     }
+    voucherSubmitRef.current = true;
     try {
       setSubmittingVoucher(true);
-      const res = await fetch("/api/accounting/vouchers/payment", {
+      const res = await safeFetchJson("/api/accounting/vouchers/payment", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -252,30 +256,30 @@ export default function ConsolidatedAccountingPage() {
           note: payNote,
         }),
       });
-      const json = await res.json();
-      if (json.status === "success") {
-        toast.success(json.message || "পেমেন্ট ভাউচার সফলভাবে সম্পন্ন হয়েছে");
+      if (res.ok && res.data?.status === "success") {
+        toast.success(res.data.message || "পেমেন্ট ভাউচার সফলভাবে সম্পন্ন হয়েছে");
         setIsPaymentModalOpen(false);
         loadAllReports();
       } else {
-        toast.error(json.message || "ভাউচার সংরক্ষণে সমস্যা হয়েছে");
+        toast.error(res.errorMessage || res.data?.message || "ভাউচার সংরক্ষণে সমস্যা হয়েছে");
       }
-    } catch (err: any) {
-      toast.error(err.message || "সার্ভার এরর");
     } finally {
+      voucherSubmitRef.current = false;
       setSubmittingVoucher(false);
     }
   };
 
   const handleReceiptVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (voucherSubmitRef.current) return;
     if (!recCustomerId || !recAmount || Number(recAmount) <= 0) {
       toast.error("গ্রাহক ও আদায়ের সঠিক পরিমাণ প্রদান করুন");
       return;
     }
+    voucherSubmitRef.current = true;
     try {
       setSubmittingVoucher(true);
-      const res = await fetch("/api/accounting/vouchers/receipt", {
+      const res = await safeFetchJson("/api/accounting/vouchers/receipt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -286,17 +290,15 @@ export default function ConsolidatedAccountingPage() {
           note: recNote,
         }),
       });
-      const json = await res.json();
-      if (json.status === "success") {
-        toast.success(json.message || "রিসিপ্ট ভাউচার সফলভাবে সম্পন্ন হয়েছে");
+      if (res.ok && res.data?.status === "success") {
+        toast.success(res.data.message || "রিসিপ্ট ভাউচার সফলভাবে সম্পন্ন হয়েছে");
         setIsReceiptModalOpen(false);
         loadAllReports();
       } else {
-        toast.error(json.message || "ভাউচার সংরক্ষণে সমস্যা হয়েছে");
+        toast.error(res.errorMessage || res.data?.message || "ভাউচার সংরক্ষণে সমস্যা হয়েছে");
       }
-    } catch (err: any) {
-      toast.error(err.message || "সার্ভার এরর");
     } finally {
+      voucherSubmitRef.current = false;
       setSubmittingVoucher(false);
     }
   };
@@ -1007,7 +1009,7 @@ export default function ConsolidatedAccountingPage() {
                       { value: "EXPENSE", label: "অফিস ও পরিচালন ব্যয় (Expense Voucher)" },
                     ]}
                     value={payVoucherType}
-                    onChange={(v) => setPayVoucherType(v as any)}
+                    onChange={(v) => setPayVoucherType(v as "SUPPLIER_PAYMENT" | "EXPENSE")}
                   />
                 </div>
 

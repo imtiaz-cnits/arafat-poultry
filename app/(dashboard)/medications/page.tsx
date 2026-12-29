@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useState, useMemo } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import {
   Activity,
   Plus,
@@ -64,6 +65,21 @@ interface MedicationApplication {
   note: string;
 }
 
+interface FlockOptionRaw {
+  shed_name?: string;
+  flock_code?: string;
+  breed?: string;
+  current_birds?: number | string;
+  current_birds_count?: number | string;
+}
+
+interface PondOptionRaw {
+  pond_name?: string;
+  name?: string;
+  pond_code?: string;
+  location?: string;
+}
+
 function getLocalTodayStr(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -125,7 +141,13 @@ export default function MedicationsPage() {
   const [pageSize, setPageSize] = useState(20);
 
   useEffect(() => {
-    setCurrentPage(1);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) setCurrentPage(1);
+    });
+    return () => {
+      active = false;
+    };
   }, [searchTerm, activeTab]);
 
   // Modal State
@@ -160,8 +182,8 @@ export default function MedicationsPage() {
   });
 
   // Dynamic Shed & Pond Lists strictly from DB
-  const [flocksList, setFlocksList] = useState<any[]>([]);
-  const [pondsList, setPondsList] = useState<any[]>([]);
+  const [flocksList, setFlocksList] = useState<FlockOptionRaw[]>([]);
+  const [pondsList, setPondsList] = useState<PondOptionRaw[]>([]);
 
   const handleOpenEdit = (item: MedicationItem) => {
     setEditingItem(item);
@@ -185,7 +207,7 @@ export default function MedicationsPage() {
     setApplyNote(item.note || "");
   };
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       setLoading(true);
       const [medRes, flocksRes, pondsRes] = await Promise.all([
@@ -215,13 +237,13 @@ export default function MedicationsPage() {
           setPondsList(pondsJson.data);
         }
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
       toast.error("ওষুধের শিডিউল লোড করতে ব্যর্থ হয়েছে", "ত্রুটি");
     } finally {
       setLoading(false);
     }
-  };
+  }, [toast]);
 
   // Strictly real project sheds from DB
   const shedOptions = useMemo(() => {
@@ -271,8 +293,14 @@ export default function MedicationsPage() {
   }, [formData.target_type, formData.target_name, shedOptions, pondOptions, editingItem]);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadData();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadData]);
 
   // Track which schedule IDs have been applied today
   const appliedTodayScheduleIds = useMemo(() => {
@@ -294,7 +322,9 @@ export default function MedicationsPage() {
 
   // Today's due schedules based on frequency & date
   const todaySchedules = useMemo(() => {
-    return items.filter((item) => isScheduleDueToday(item, todayStr, isAppliedToday(item)));
+    return items.filter((item) =>
+      isScheduleDueToday(item, todayStr, appliedTodayScheduleIds.has(Number(item.id)))
+    );
   }, [items, todayStr, appliedTodayScheduleIds]);
 
   // Applied logs separated by Poultry & Fish
@@ -393,8 +423,8 @@ export default function MedicationsPage() {
       } else {
         toast.error(json.message || "সংরক্ষণ ব্যর্থ হয়েছে", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার ত্রুটি", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার ত্রুটি"), "ত্রুটি");
     } finally {
       setSubmitting(false);
     }
@@ -428,8 +458,8 @@ export default function MedicationsPage() {
       } else {
         toast.error(json.message || "প্রয়োগ সংরক্ষণ করা যায়নি", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার ত্রুটি", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার ত্রুটি"), "ত্রুটি");
     } finally {
       setApplyingSubmitting(false);
     }
@@ -457,8 +487,8 @@ export default function MedicationsPage() {
       } else {
         toast.error(json.message || "মুছতে ব্যর্থ হয়েছে", "ত্রুটি");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার এরর", "ত্রুটি");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "সার্ভার এরর"), "ত্রুটি");
     } finally {
       setIsDeleting(false);
     }
@@ -730,11 +760,11 @@ export default function MedicationsPage() {
                   </td>
                 </tr>
               ) : (
-                displayedRows.map((row: any, idx) => {
-                  const appliedToday = !isAppliedHistoryTab && isAppliedToday(row);
-                  const dateDisplay = isAppliedHistoryTab
-                    ? row.applied_date
-                    : row.next_due_date;
+                displayedRows.map((row, idx) => {
+                  const scheduleItem = "applied_date" in row ? null : row;
+                  const appliedToday = Boolean(scheduleItem && isAppliedToday(scheduleItem));
+                  const dateDisplay =
+                    "applied_date" in row ? row.applied_date : row.next_due_date;
                   return (
                     <tr
                       key={`${activeTab}-${row.id}`}
@@ -815,20 +845,20 @@ export default function MedicationsPage() {
                       </td>
                       <td className="text-center p-[10px]">
                         <div className="flex items-center justify-center gap-1.5">
-                          {activeTab === "ALL" && (
+                          {activeTab === "ALL" && scheduleItem && (
                             <button
                               type="button"
-                              onClick={() => handleOpenEdit(row)}
+                              onClick={() => handleOpenEdit(scheduleItem)}
                               className="w-7 h-7 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 flex items-center justify-center transition-colors cursor-pointer"
                               title="শিডিউল সম্পাদনা করুন"
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          {activeTab === "TODAY" && (
+                          {activeTab === "TODAY" && scheduleItem && (
                             <button
                               type="button"
-                              onClick={() => handleOpenApplyModal(row)}
+                              onClick={() => handleOpenApplyModal(scheduleItem)}
                               className={`h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer shadow-xs whitespace-nowrap ${
                                 appliedToday
                                   ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-700"
@@ -880,9 +910,10 @@ export default function MedicationsPage() {
                 : "কোনো ওষুধ বা ভ্যাকসিন শিডিউল পাওয়া যায়নি।"}
             </div>
           ) : (
-            displayedRows.map((row: any) => {
-              const appliedToday = !isAppliedHistoryTab && isAppliedToday(row);
-              const dateDisplay = isAppliedHistoryTab ? row.applied_date : row.next_due_date;
+            displayedRows.map((row) => {
+              const scheduleItem = "applied_date" in row ? null : row;
+              const appliedToday = Boolean(scheduleItem && isAppliedToday(scheduleItem));
+              const dateDisplay = "applied_date" in row ? row.applied_date : row.next_due_date;
               return (
                 <div
                   key={`${activeTab}-m-${row.id}`}
@@ -903,20 +934,20 @@ export default function MedicationsPage() {
                       )}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {activeTab === "ALL" && (
+                      {activeTab === "ALL" && scheduleItem && (
                         <button
                           type="button"
-                          onClick={() => handleOpenEdit(row)}
+                          onClick={() => handleOpenEdit(scheduleItem)}
                           className="w-7 h-7 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 flex items-center justify-center transition-colors cursor-pointer"
                           title="শিডিউল সম্পাদনা করুন"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      {activeTab === "TODAY" && (
+                      {activeTab === "TODAY" && scheduleItem && (
                         <button
                           type="button"
-                          onClick={() => handleOpenApplyModal(row)}
+                          onClick={() => handleOpenApplyModal(scheduleItem)}
                           className={`h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer shadow-xs ${
                             appliedToday
                               ? "bg-emerald-50 text-emerald-800 border border-emerald-300"
@@ -1145,7 +1176,12 @@ export default function MedicationsPage() {
                         { value: "YEARLY", label: "বাৎসরিক (Yearly)" },
                       ]}
                       value={formData.frequency}
-                      onChange={(val) => setFormData({ ...formData, frequency: String(val) as any })}
+                      onChange={(val) =>
+                        setFormData({
+                          ...formData,
+                          frequency: String(val) as MedicationItem["frequency"],
+                        })
+                      }
                       placeholder="ফ্রিকোয়েন্সি..."
                     />
                   </div>
@@ -1163,7 +1199,10 @@ export default function MedicationsPage() {
                       ]}
                       value={formData.time_of_day}
                       onChange={(val) =>
-                        setFormData({ ...formData, time_of_day: String(val) as any })
+                        setFormData({
+                          ...formData,
+                          time_of_day: String(val) as MedicationItem["time_of_day"],
+                        })
                       }
                       placeholder="প্রয়োগের বেলা..."
                     />

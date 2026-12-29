@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Search, X, Check } from "lucide-react";
+import { useIsMounted } from "@/lib/hooks/use-is-mounted";
 
 export interface SelectOption {
   value: string | number;
@@ -11,10 +12,10 @@ export interface SelectOption {
   badge?: string;
 }
 
-export interface CustomSelectProps {
+export interface CustomSelectProps<T extends string | number = string> {
   options: Array<SelectOption | string>;
   value: string | number | undefined;
-  onChange: (value: any) => void;
+  onChange(value: T): void;
   placeholder?: string;
   className?: string;
   triggerClassName?: string;
@@ -47,7 +48,7 @@ const UNIT_SYNONYMS: Record<string, string> = {
   "bag": "bag",
 };
 
-export function CustomSelect({
+export function CustomSelect<T extends string | number = string>({
   options,
   value,
   onChange,
@@ -61,8 +62,8 @@ export function CustomSelect({
   placement = "auto",
   matchTriggerWidth = false,
   minPopoverWidth,
-}: CustomSelectProps) {
-  const [mounted, setMounted] = useState(false);
+}: CustomSelectProps<T>) {
+  const mounted = useIsMounted();
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
@@ -85,12 +86,8 @@ export function CustomSelect({
     placement: "bottom",
   });
 
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
   // Calculate precise floating viewport position
-  const updatePosition = () => {
+  const updatePosition = useCallback(() => {
     if (!containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return;
@@ -132,7 +129,7 @@ export function CustomSelect({
       maxHeight: Math.max(availableHeight, 180),
       placement: targetPlacement,
     });
-  };
+  }, [placement, matchTriggerWidth, minPopoverWidth]);
 
   // Recalculate on window resize / scroll (capture phase catches modal scroll)
   useEffect(() => {
@@ -161,7 +158,7 @@ export function CustomSelect({
       window.removeEventListener("scroll", handleScrollOrResize, true);
       window.removeEventListener("resize", handleScrollOrResize);
     };
-  }, [isOpen, placement]);
+  }, [isOpen, updatePosition]);
 
   // Normalize options to SelectOption[]
   const normalizedOptions: SelectOption[] = useMemo(() => {
@@ -242,7 +239,7 @@ export function CustomSelect({
   }, [isOpen, showSearch]);
 
   function handleSelect(optValue: string | number) {
-    onChange(optValue);
+    onChange(optValue as T);
     setIsOpen(false);
     setSearchQuery("");
   }

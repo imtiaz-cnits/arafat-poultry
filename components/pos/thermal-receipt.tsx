@@ -2,7 +2,7 @@
 
 import { formatBdCurrency } from "@/lib/utils";
 import Image from "next/image";
-import { Printer, X, Truck, Phone, MapPin, Calendar, FileText } from "lucide-react";
+import { Printer, X, Phone, MapPin, FileText } from "lucide-react";
 
 interface ReceiptProps {
   receiptData: {
@@ -44,7 +44,7 @@ interface ReceiptProps {
   onOpenChallan?: (orderId: number) => void;
 }
 
-export function ThermalReceiptModal({ receiptData, onClose, onOpenChallan }: ReceiptProps) {
+export function ThermalReceiptModal({ receiptData, onClose }: ReceiptProps) {
   function handlePrint() {
     window.print();
   }
@@ -55,8 +55,6 @@ export function ThermalReceiptModal({ receiptData, onClose, onOpenChallan }: Rec
     (receiptData.discount_amount + receiptData.return_adjustment_amount);
 
   const totalDueWithPrevious = receiptData.due_amount + receiptData.previous_due_amount;
-
-  const hasTiles = false;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">

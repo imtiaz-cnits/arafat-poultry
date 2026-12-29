@@ -15,14 +15,21 @@ export default function DashboardLayout({
   const [isCollapsed, setIsCollapsed] = useState(false);
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem("sidebar_collapsed");
-      if (saved !== null) {
-        setIsCollapsed(saved === "true");
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      try {
+        const saved = localStorage.getItem("sidebar_collapsed");
+        if (saved !== null) {
+          setIsCollapsed(saved === "true");
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleToggleSidebar = () => {

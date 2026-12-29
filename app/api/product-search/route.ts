@@ -1,9 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
+import { requireAuth } from "@/lib/auth";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
-function formatProduct(p: any) {
+type SearchableProduct = Prisma.productsGetPayload<{
+  include: {
+    categories: true;
+    brands: true;
+    units: true;
+  };
+}>;
+
+function formatProduct(p: SearchableProduct) {
   let codes: string[] = [];
   if (p.product_code) {
     try {
@@ -42,41 +53,108 @@ function formatProduct(p: any) {
   };
 }
 
-async function handleBarcodeSearch(query: string) {
+async function handleBarcodeSearch(query: string, allowNameFallback: boolean = false) {
   if (!query || !query.trim()) {
     return NextResponse.json({ status: "fail", message: "Search code required" }, { status: 400 });
   }
 
   const trimmed = query.trim().toLowerCase();
+  const escapedLike = trimmed.replace(/[\\%_]/g, "\\$&");
+  const likePattern = `%${escapedLike}%`;
 
-  const products = await prisma.products.findMany({
-    where: {
-      status: "active",
-    },
-    include: {
-      categories: true,
-      brands: true,
-      units: true,
-    },
-  });
-
-  const matched = products.find((p) => {
-    if (String(p.id) === trimmed) return true;
-    if (!p.product_code) return false;
+  const extractCodes = (rawCode: unknown): string[] => {
+    if (!rawCode) return [];
     try {
-      const codes = Array.isArray(p.product_code)
-        ? p.product_code
-        : JSON.parse(String(p.product_code));
-      return Array.isArray(codes) && codes.some((c) => String(c).toLowerCase() === trimmed);
+      const parsed = Array.isArray(rawCode) ? rawCode : JSON.parse(String(rawCode));
+      return Array.isArray(parsed) ? parsed.map((c) => String(c)) : [String(rawCode)];
     } catch {
-      return String(p.product_code).toLowerCase().includes(trimmed);
+      return [String(rawCode)];
     }
-  });
+  };
+
+  // Fast-path exact primary key lookup when numeric ID matches directly
+  if (/^\d+$/.test(trimmed)) {
+    const byId = await prisma.products.findFirst({
+      where: {
+        id: BigInt(trimmed),
+        status: "active",
+      },
+      include: {
+        categories: true,
+        brands: true,
+        units: true,
+      },
+    });
+    if (byId) {
+      const formatted = formatProduct(byId);
+      return NextResponse.json({
+        status: "success",
+        product: formatted,
+        ...(allowNameFallback ? { data: [formatted] } : {}),
+      });
+    }
+  }
+
+  // Bounded SQL candidate lookup: avoids loading all active products + relations into memory
+  const candidateRows = allowNameFallback
+    ? await prisma.$queryRaw<Array<{ id: bigint }>>`
+        SELECT id
+        FROM products
+        WHERE status = 'active'
+          AND (
+            CAST(id AS CHAR) = ${trimmed}
+            OR LOWER(CAST(product_code AS CHAR)) LIKE ${likePattern}
+            OR LOWER(product_name) LIKE ${likePattern}
+          )
+        ORDER BY id DESC
+        LIMIT 25
+      `
+    : await prisma.$queryRaw<Array<{ id: bigint }>>`
+        SELECT id
+        FROM products
+        WHERE status = 'active'
+          AND (
+            CAST(id AS CHAR) = ${trimmed}
+            OR LOWER(CAST(product_code AS CHAR)) LIKE ${likePattern}
+          )
+        ORDER BY id DESC
+        LIMIT 25
+      `;
+
+  const candidateIds = candidateRows.map((r) => r.id);
+  const candidates =
+    candidateIds.length > 0
+      ? await prisma.products.findMany({
+          where: {
+            id: { in: candidateIds },
+            status: "active",
+          },
+          include: {
+            categories: true,
+            brands: true,
+            units: true,
+          },
+          orderBy: { id: "desc" },
+        })
+      : [];
+
+  let matched =
+    candidates.find((p) => String(p.id) === trimmed) ||
+    candidates.find((p) => extractCodes(p.product_code).some((c) => c.toLowerCase() === trimmed)) ||
+    candidates.find((p) => extractCodes(p.product_code).some((c) => c.toLowerCase().includes(trimmed)));
+
+  if (!matched && allowNameFallback && candidates.length > 0) {
+    matched =
+      candidates.find((p) => p.product_name.toLowerCase() === trimmed) ||
+      candidates[0];
+  }
 
   if (matched) {
+    const formattedMatch = formatProduct(matched);
     return NextResponse.json({
       status: "success",
-      product: formatProduct(matched),
+      product: formattedMatch,
+      ...(allowNameFallback ? { data: candidates.map(formatProduct) } : {}),
     });
   }
 
@@ -85,32 +163,36 @@ async function handleBarcodeSearch(query: string) {
 
 export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const { searchParams } = new URL(req.url);
-    const query =
+    const strictCode =
       searchParams.get("code") ||
       searchParams.get("barcode") ||
-      searchParams.get("product_id") ||
-      searchParams.get("query") ||
-      "";
+      searchParams.get("product_id");
+    const keywordQuery = searchParams.get("query") || searchParams.get("q");
+    const query = strictCode || keywordQuery || "";
 
-    return await handleBarcodeSearch(query);
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+    return await handleBarcodeSearch(query, !strictCode && Boolean(keywordQuery));
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const body = await req.json().catch(() => ({}));
-    const query =
+    const strictCode =
       body.code ||
       body.barcode ||
-      body.product_id ||
-      body.query ||
-      "";
+      body.product_id;
+    const keywordQuery = body.query || body.q;
+    const query = strictCode || keywordQuery || "";
 
-    return await handleBarcodeSearch(String(query));
-  } catch (error: any) {
-    return NextResponse.json({ status: "fail", message: error?.message }, { status: 500 });
+    return await handleBarcodeSearch(String(query), !strictCode && Boolean(keywordQuery));
+  } catch (error: unknown) {
+    return NextResponse.json({ status: "fail", message: getErrorMessage(error) }, { status: 500 });
   }
 }

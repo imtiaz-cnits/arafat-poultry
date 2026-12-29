@@ -1,28 +1,26 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { safeFetchJson } from "@/lib/client-fetch";
+import { DEFAULT_EGG_TRAY_CAPACITY } from "@/lib/egg-config";
 import {
   Truck,
   Plus,
   Search,
-  Receipt,
   Printer,
   X,
   Loader2,
   Trash2,
-  ArrowRight,
   Eye,
-  CheckCircle,
-  AlertCircle,
   FileText,
   Calendar,
-  RotateCcw,
   Pencil,
 } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
 import { formatBdCurrency, formatBdDate } from "@/lib/utils";
-import { formatBoxAndPcs, formatTileOrItemQty } from "@/lib/tiles-calculator";
+import { formatTileOrItemQty } from "@/lib/tiles-calculator";
 import { CustomDatePicker } from "@/components/ui/date-picker";
 import { CustomSelect } from "@/components/ui/custom-select";
 import { useToast } from "@/components/ui/toast";
@@ -36,6 +34,8 @@ interface PurchaseItem {
   quantity: number;
   cost_price: number;
   unit: string;
+  base_unit?: string;
+  bag_weight_kg?: number | null;
   selected_unit?: string;
   tile_size?: string | null;
   sqft_per_box?: number | null;
@@ -54,12 +54,20 @@ function getProductCategoryType(p: { product_name?: string; category?: string })
   return "OTHER";
 }
 
-function getAllowedUnits(type: "EGGS" | "FISH" | "CHICKEN" | "FEED" | "OTHER", defaultUnit?: string): string[] {
-  if (type === "EGGS") return ["পিস", "হালি", "খাঁচা"];
-  if (type === "FISH") return ["কেজি", "মণ", "গ্রাম", "পিস"];
-  if (type === "CHICKEN") return ["পিস"];
-  if (type === "FEED") return ["বস্তা", "কেজি", "গ্রাম"];
-  return [defaultUnit || "Pcs"];
+interface CreatedProductInput {
+  id: number | string;
+  product_name: string;
+  cost_price?: number | string;
+  quantity?: number | string;
+  unit?: string;
+  tile_size?: string | null;
+  sqft_per_box?: number | string | null;
+  pcs_per_box?: number | string | null;
+  grade?: string | null;
+  primary_code?: string;
+  product_code?: string | string[] | null;
+  brand?: string;
+  category?: string;
 }
 
 interface Purchase {
@@ -80,6 +88,7 @@ interface Purchase {
   total_items: number;
   details: Array<{
     id: number;
+    product_id?: number;
     product_name: string;
     quantity: number;
     cost_price: number;
@@ -117,6 +126,7 @@ interface Product {
   sqft_per_box?: number | null;
   pcs_per_box?: number | null;
   grade?: string | null;
+  bag_weight_kg?: number | null;
   primary_code?: string;
   display_codes?: string;
   brand?: string;
@@ -129,7 +139,10 @@ export default function PurchasesPage() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const submitInFlightRef = useRef(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -139,11 +152,6 @@ export default function PurchasesPage() {
   const [isSupplierModalOpen, setIsSupplierModalOpen] = useState(false);
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
   const [selectedPurchase, setSelectedPurchase] = useState<Purchase | null>(null);
-
-  // Metadata for Quick Product Modal
-  const [categories, setCategories] = useState<Array<{ id: number; category_name: string }>>([]);
-  const [brands, setBrands] = useState<Array<{ id: number; name: string }>>([]);
-  const [units, setUnits] = useState<Array<{ id: number; unit_name: string }>>([]);
 
   // Delete Confirm Modal State
   const [purchaseToDelete, setPurchaseToDelete] = useState<Purchase | null>(null);
@@ -178,6 +186,13 @@ export default function PurchasesPage() {
     if (name.includes("murgi") || name.includes("মুরগি") || name.includes("chicken") || name.includes("বাচ্চা") || cat.includes("chicken") || cat.includes("মুরগি") || cat.includes("poultry")) {
       return ["পিস"];
     }
+    if (name.includes("feed") || name.includes("ফিড") || name.includes("খাবার") || cat.includes("feed") || cat.includes("ফিড")) {
+      const defLower = (defaultUnit || "").toLowerCase();
+      if (defLower.includes("kg") || defLower.includes("কেজি")) {
+        return ["কেজি", "গ্রাম", "বস্তা"];
+      }
+      return ["বস্তা", "কেজি", "গ্রাম"];
+    }
     return [defaultUnit || "Pcs", "কেজি", "গ্রাম", "বস্তা", "পিস"].filter((v, i, a) => a.indexOf(v) === i);
   };
 
@@ -208,89 +223,71 @@ export default function PurchasesPage() {
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const fetchProducts = async () => {
-    try {
-      const res = await fetch("/api/products?limit=all");
-      const json = await res.json();
-      if (json.status === "success" && Array.isArray(json.data)) {
-        setProducts(json.data);
-      }
-    } catch (e) {
-      console.error("Error fetching products:", e);
+  const fetchProducts = useCallback(async (signal?: AbortSignal) => {
+    const res = await safeFetchJson("/api/products?limit=all", { signal });
+    if (res.aborted) return;
+    if (res.ok && res.data?.status === "success" && Array.isArray(res.data.data)) {
+      setProducts(res.data.data);
     }
-  };
+  }, []);
 
-  const fetchSuppliers = async () => {
-    try {
-      const res = await fetch("/api/suppliers");
-      const json = await res.json();
-      if (json.status === "success" && Array.isArray(json.data)) {
-        setSuppliers(json.data);
-      }
-    } catch (e) {
-      console.error("Error fetching suppliers:", e);
+  const fetchSuppliers = useCallback(async (signal?: AbortSignal) => {
+    const res = await safeFetchJson("/api/suppliers", { signal });
+    if (res.aborted) return;
+    if (res.ok && res.data?.status === "success" && Array.isArray(res.data.data)) {
+      setSuppliers(res.data.data);
     }
-  };
+  }, []);
 
-  const fetchMetadata = async () => {
-    try {
-      const [catRes, brandRes, unitRes] = await Promise.allSettled([
-        fetch("/api/categories").then((r) => r.json()),
-        fetch("/api/brands").then((r) => r.json()),
-        fetch("/api/units").then((r) => r.json()),
-      ]);
-      if (catRes.status === "fulfilled" && catRes.value.status === "success" && Array.isArray(catRes.value.data)) {
-        setCategories(catRes.value.data);
-      }
-      if (brandRes.status === "fulfilled" && brandRes.value.status === "success" && Array.isArray(brandRes.value.data)) {
-        setBrands(brandRes.value.data);
-      }
-      if (unitRes.status === "fulfilled" && unitRes.value.status === "success" && Array.isArray(unitRes.value.data)) {
-        setUnits(unitRes.value.data);
-      }
-    } catch (e) {
-      console.error("Error fetching metadata:", e);
-    }
-  };
-
-  const loadData = async () => {
+  const loadData = useCallback(async (signal?: AbortSignal) => {
     try {
       setLoading(true);
-      const [purRes, supRes, prodRes] = await Promise.allSettled([
-        fetch(`/api/purchases?search=${encodeURIComponent(search)}`).then((r) => r.json()),
-        fetch("/api/suppliers").then((r) => r.json()),
-        fetch("/api/products?limit=all").then((r) => r.json()),
-      ]);
-
-      if (purRes.status === "fulfilled" && purRes.value.status === "success") {
-        setPurchases(purRes.value.data);
+      const purRes = await safeFetchJson(`/api/purchases?search=${encodeURIComponent(debouncedSearch)}`, {
+        signal,
+      });
+      if (purRes.aborted) return;
+      if (purRes.ok && purRes.data?.status === "success") {
+        setPurchases(purRes.data.data);
       }
-      if (supRes.status === "fulfilled" && supRes.value.status === "success") {
-        setSuppliers(supRes.value.data);
-      }
-      if (prodRes.status === "fulfilled" && prodRes.value.status === "success") {
-        setProducts(prodRes.value.data);
-      }
-    } catch (err) {
-      console.error(err);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+        setInitialLoaded(true);
+      }
     }
-  };
+  }, [debouncedSearch]);
 
+  // Fetch static reference lists once on mount
   useEffect(() => {
-    loadData();
-    fetchMetadata();
-  }, [search]);
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (controller.signal.aborted) return;
+      void fetchSuppliers(controller.signal);
+      void fetchProducts(controller.signal);
+    });
+    return () => controller.abort();
+  }, [fetchSuppliers, fetchProducts]);
+
+  // Debounced purchase search fetch only
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadData(controller.signal);
+      }
+    });
+    return () => controller.abort();
+  }, [loadData]);
 
   // Ensure fresh products & suppliers whenever the stock in modal opens
   useEffect(() => {
     if (isNewPurchaseOpen) {
-      fetchProducts();
-      fetchSuppliers();
-      fetchMetadata();
+      void Promise.resolve().then(() => {
+        void fetchProducts();
+        void fetchSuppliers();
+      });
     }
-  }, [isNewPurchaseOpen]);
+  }, [isNewPurchaseOpen, fetchProducts, fetchSuppliers]);
 
   const handleDeletePurchase = (p: Purchase) => {
     setDeleteError(null);
@@ -308,39 +305,45 @@ export default function PurchasesPage() {
     setTransactionId(p.payments?.[0]?.transaction_id || "");
     setErrorMsg(null);
 
-    const mappedItems: PurchaseItem[] = (p.details || []).map((d) => ({
-      product_id: (d as any).product_id || (d as any).id,
-      product_name: d.product_name,
-      quantity: d.quantity,
-      cost_price: d.cost_price,
-      unit: d.unit || "Pcs",
-      tile_size: d.tile_size,
-      sqft_per_box: d.sqft_per_box,
-      pcs_per_box: d.pcs_per_box,
-      grade: d.grade,
-    }));
+    const mappedItems: PurchaseItem[] = (p.details || []).map((d) => {
+      const resolvedProductId = d.product_id || d.id;
+      const prodMeta = products.find((px) => px.id === resolvedProductId);
+      return {
+        product_id: resolvedProductId,
+        product_name: d.product_name,
+        quantity: d.quantity,
+        cost_price: d.cost_price,
+        unit: d.unit || "Pcs",
+        base_unit: prodMeta?.unit || d.unit || "Pcs",
+        bag_weight_kg: prodMeta?.bag_weight_kg ?? null,
+        tile_size: d.tile_size,
+        sqft_per_box: d.sqft_per_box,
+        pcs_per_box: d.pcs_per_box,
+        grade: d.grade,
+        category: prodMeta?.category || undefined,
+      };
+    });
     setNewItems(mappedItems);
     setIsNewPurchaseOpen(true);
   };
 
   const confirmDeletePurchase = async () => {
-    if (!purchaseToDelete) return;
+    if (!purchaseToDelete || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setIsDeleting(true);
     setDeleteError(null);
     try {
-      const res = await fetch(`/api/purchases/${purchaseToDelete.id}`, { method: "DELETE" });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.status === "success") {
+      const res = await safeFetchJson(`/api/purchases/${purchaseToDelete.id}`, { method: "DELETE" });
+      if (res.ok && res.data?.status === "success") {
         toast.success("Purchase record deleted and stock reverted successfully!");
         setPurchaseToDelete(null);
         setCurrentPage(1);
         loadData();
       } else {
-        setDeleteError(data?.message || `Failed to delete purchase record (Status ${res.status})`);
+        setDeleteError(res.errorMessage || res.data?.message || `Failed to delete purchase record (Status ${res.status})`);
       }
-    } catch (err: any) {
-      setDeleteError(err?.message || "Communication error deleting purchase");
     } finally {
+      submitInFlightRef.current = false;
       setIsDeleting(false);
     }
   };
@@ -387,6 +390,8 @@ export default function PurchasesPage() {
           quantity: qty,
           cost_price: cost,
           unit: chosenUnit,
+          base_unit: prod.unit,
+          bag_weight_kg: prod.bag_weight_kg ?? null,
         },
       ]);
       toast.success(`${prod.product_name} সফলভাবে তালিকায় যোগ করা হয়েছে`);
@@ -397,7 +402,7 @@ export default function PurchasesPage() {
     setTempCost("");
   };
 
-  const handleProductCreated = (newProd: any) => {
+  const handleProductCreated = (newProd: CreatedProductInput) => {
     const mappedProduct: Product = {
       id: Number(newProd.id),
       product_name: newProd.product_name,
@@ -420,38 +425,8 @@ export default function PurchasesPage() {
     toast.success(`নতুন পণ্য "${mappedProduct.product_name}" সফলভাবে তৈরি হয়েছে এবং নির্বাচন করা হয়েছে!`);
   };
 
-  const handleRemoveLineItem = (prodId: number) => {
-    setNewItems(newItems.filter((i) => i.product_id !== prodId));
-  };
-
-  const handleUpdateItemQty = (idx: number, qty: number) => {
-    setNewItems((prev) => {
-      const copy = [...prev];
-      if (copy[idx]) {
-        copy[idx] = { ...copy[idx], quantity: Math.max(0, qty) };
-      }
-      return copy;
-    });
-  };
-
-  const handleUpdateItemCost = (idx: number, cost: number) => {
-    setNewItems((prev) => {
-      const copy = [...prev];
-      if (copy[idx]) {
-        copy[idx] = { ...copy[idx], cost_price: Math.max(0, cost) };
-      }
-      return copy;
-    });
-  };
-
-  const handleUpdateItemUnit = (idx: number, unit: string) => {
-    setNewItems((prev) => {
-      const copy = [...prev];
-      if (copy[idx]) {
-        copy[idx] = { ...copy[idx], unit };
-      }
-      return copy;
-    });
+  const handleRemoveLineItem = (idx: number) => {
+    setNewItems((prev) => prev.filter((_, i) => i !== idx));
   };
 
   // Calculations for new purchase
@@ -464,6 +439,7 @@ export default function PurchasesPage() {
   // Submit New Purchase
   const handleSubmitPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
     if (!selectedSupplierId) {
       toast.error("অনুগ্রহ করে সরবরাহকারী নির্বাচন করুন", "সতর্কতা");
       setErrorMsg("অনুগ্রহ করে সরবরাহকারী নির্বাচন করুন");
@@ -475,6 +451,7 @@ export default function PurchasesPage() {
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       setSaving(true);
       setErrorMsg(null);
@@ -483,7 +460,7 @@ export default function PurchasesPage() {
       const url = editingPurchase ? `/api/purchases/${editingPurchase.id}` : "/api/purchases";
       const method = editingPurchase ? "PUT" : "POST";
 
-      const res = await fetch(url, {
+      const res = await safeFetchJson(url, {
         method,
         headers: {
           "Content-Type": "application/json",
@@ -511,13 +488,39 @@ export default function PurchasesPage() {
                 effQty = i.quantity * 4;
                 effCost = effQty > 0 ? (i.cost_price * i.quantity) / effQty : i.cost_price / 4;
               } else if (selUnit === "খাঁচা" || selUnit.toLowerCase() === "tray" || selUnit.toLowerCase() === "khacha") {
-                effQty = i.quantity * 30;
-                effCost = effQty > 0 ? (i.cost_price * i.quantity) / effQty : i.cost_price / 30;
+                effQty = i.quantity * DEFAULT_EGG_TRAY_CAPACITY;
+                effCost = effQty > 0 ? (i.cost_price * i.quantity) / effQty : i.cost_price / DEFAULT_EGG_TRAY_CAPACITY;
               }
             } else if (catType === "FISH") {
               if (selUnit === "গ্রাম" || selUnit.toLowerCase() === "gram") {
                 effQty = i.quantity / 1000;
                 effCost = effQty > 0 ? (i.cost_price * i.quantity) / effQty : i.cost_price * 1000;
+              } else if (selUnit === "মণ" || selUnit.toLowerCase() === "mon" || selUnit.toLowerCase() === "maund") {
+                effQty = i.quantity * 40;
+                effCost = effQty > 0 ? (i.cost_price * i.quantity) / effQty : i.cost_price / 40;
+              }
+            } else if (catType === "FEED") {
+              const prodMeta = products.find((px) => px.id === i.product_id);
+              const baseU = (i.base_unit || prodMeta?.unit || "").toLowerCase();
+              const bagWeightKg = Number(i.bag_weight_kg ?? prodMeta?.bag_weight_kg ?? 50) || 50;
+              const isBaseBag = !baseU || baseU.includes("বস্তা") || baseU.includes("bag");
+
+              if (isBaseBag) {
+                if (selUnit === "কেজি" || selUnit.toLowerCase() === "kg") {
+                  effQty = i.quantity / bagWeightKg;
+                  effCost = effQty > 0 ? (i.cost_price * i.quantity) / effQty : i.cost_price * bagWeightKg;
+                } else if (selUnit === "গ্রাম" || selUnit.toLowerCase() === "gram") {
+                  effQty = i.quantity / (bagWeightKg * 1000);
+                  effCost = effQty > 0 ? (i.cost_price * i.quantity) / effQty : i.cost_price * bagWeightKg * 1000;
+                }
+              } else {
+                if (selUnit === "গ্রাম" || selUnit.toLowerCase() === "gram") {
+                  effQty = i.quantity / 1000;
+                  effCost = effQty > 0 ? (i.cost_price * i.quantity) / effQty : i.cost_price * 1000;
+                } else if (selUnit === "বস্তা" || selUnit.toLowerCase() === "bag") {
+                  effQty = i.quantity * bagWeightKg;
+                  effCost = effQty > 0 ? (i.cost_price * i.quantity) / effQty : i.cost_price / bagWeightKg;
+                }
               }
             }
 
@@ -531,8 +534,7 @@ export default function PurchasesPage() {
         }),
       });
 
-      const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         toast.success(editingPurchase ? "ক্রয় ও স্টক ইন সফলভাবে আপডেট করা হয়েছে!" : "ক্রয় ও স্টক ইন সফলভাবে সংরক্ষিত হয়েছে!", "সফল");
         setIsNewPurchaseOpen(false);
         setEditingPurchase(null);
@@ -544,15 +546,12 @@ export default function PurchasesPage() {
         setCurrentPage(1);
         loadData();
       } else {
-        const msg = data.message || "ক্রয় ও স্টক ইন সংরক্ষণ করতে ব্যর্থ হয়েছে";
+        const msg = res.errorMessage || res.data?.message || "ক্রয় ও স্টক ইন সংরক্ষণ করতে ব্যর্থ হয়েছে";
         toast.error(msg, "ত্রুটি");
         setErrorMsg(msg);
       }
-    } catch (err: any) {
-      const msg = err?.message || "সার্ভার এরর: ক্রয় ও স্টক ইন সংরক্ষণ করা সম্ভব হয়নি";
-      toast.error(msg, "ত্রুটি");
-      setErrorMsg(msg);
     } finally {
+      submitInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -571,10 +570,10 @@ export default function PurchasesPage() {
   const startIndex = (currentPage - 1) * pageSize;
   const displayedPurchases = filteredPurchases.slice(startIndex, startIndex + pageSize);
 
-  const totalPurchasesCost = purchases.reduce((sum, p) => sum + p.grand_subtotal, 0);
+  const totalPurchasesCost = purchases.reduce((sum, p) => sum + p.grand_subtotal + (p.delivery_charge || 0), 0);
   const totalPurchasesDue = purchases.reduce((sum, p) => sum + p.due_amount, 0);
 
-  if (loading && purchases.length === 0) {
+  if (loading && !initialLoaded) {
 
     return <PageSkeleton />;
 
@@ -1135,7 +1134,7 @@ export default function PurchasesPage() {
                             <td className="p-[10px] text-center">
                               <button
                                 type="button"
-                                onClick={() => handleRemoveLineItem(item.product_id)}
+                                onClick={() => handleRemoveLineItem(idx)}
                                 className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"
                                 title="মুছে ফেলুন"
                               >

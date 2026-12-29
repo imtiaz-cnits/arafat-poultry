@@ -1,7 +1,7 @@
 "use client";
-import { PageSkeleton } from "@/components/ui/table-skeleton";
 
-import { useState, useEffect } from "react";
+import { useCallback, useState, useEffect, useRef } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import { useRouter } from "next/navigation";
 import {
   UserCheck,
@@ -50,16 +50,22 @@ export default function ProfilePage() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  const avatarObjectUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (avatarObjectUrlRef.current) {
+        URL.revokeObjectURL(avatarObjectUrlRef.current);
+        avatarObjectUrlRef.current = null;
+      }
+    };
+  }, []);
 
   // Password Visibility Toggles
   const [showNew, setShowNew] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
 
-  useEffect(() => {
-    fetchProfile();
-  }, []);
-
-  async function fetchProfile() {
+  const fetchProfile = useCallback(async () => {
     try {
       setLoading(true);
       const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
@@ -79,12 +85,22 @@ export default function ProfilePage() {
       } else {
         setErrorMsg(data?.message || "Failed to load user profile");
       }
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Communication error loading profile");
+    } catch (err: unknown) {
+      setErrorMsg(getErrorMessage(err, "Communication error loading profile"));
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void fetchProfile();
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchProfile]);
 
   // Handle immediate image upload to server on selection
   const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -101,8 +117,12 @@ export default function ProfilePage() {
       return;
     }
 
-    // Immediate local preview
+    // Immediate local preview (revoking any previous object URL)
+    if (avatarObjectUrlRef.current) {
+      URL.revokeObjectURL(avatarObjectUrlRef.current);
+    }
     const localUrl = URL.createObjectURL(file);
+    avatarObjectUrlRef.current = localUrl;
     setAvatarPreview(localUrl);
 
     // Upload to server
@@ -122,6 +142,10 @@ export default function ProfilePage() {
 
       if (res.ok && data?.status === "success" && data.img_url) {
         toast.success("Profile photo uploaded successfully!");
+        if (avatarObjectUrlRef.current) {
+          URL.revokeObjectURL(avatarObjectUrlRef.current);
+          avatarObjectUrlRef.current = null;
+        }
         setAvatarPreview(data.img_url);
         if (profile) {
           setProfile({ ...profile, img_url: data.img_url });
@@ -214,8 +238,8 @@ export default function ProfilePage() {
       } else {
         setErrorMsg(data?.message || "Failed to update profile");
       }
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Communication error updating profile");
+    } catch (err: unknown) {
+      setErrorMsg(getErrorMessage(err, "Communication error updating profile"));
     } finally {
       setSaving(false);
     }
@@ -242,12 +266,6 @@ export default function ProfilePage() {
           : profile?.role === "accountant"
             ? "Accountant"
             : "Store User";
-
-  if (loading && !profile) {
-
-    return <PageSkeleton />;
-
-  }
 
   return (
     <div className="space-y-4 font-sans pb-8">

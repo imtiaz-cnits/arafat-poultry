@@ -1,7 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
-import { recordFinancialTransaction, getAccountByPaymentMethod } from "@/lib/financial-service";
+import { requireAuth } from "@/lib/auth";
+import {
+  getAccountByPaymentMethod,
+  getDhakaTodayString,
+  parseFinitePositive,
+  parsePositiveIntId,
+  recordFinancialTransaction,
+  round2,
+  toDhakaDateColumn,
+  toDhakaDateString,
+} from "@/lib/financial-service";
 import { recordActivity } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
@@ -9,6 +19,8 @@ export const dynamic = "force-dynamic";
 // GET: Expenses List with Date & Category Filtering (Latest First)
 export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "expenses" });
+    if (authResult.errorResponse) return authResult.errorResponse;
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search")?.trim().toLowerCase();
     const typeId = searchParams.get("type_id");
@@ -18,9 +30,21 @@ export async function GET(req: NextRequest) {
     const limitParam = searchParams.get("limit");
     const limit = limitParam && limitParam !== "all" && !isNaN(Number(limitParam)) ? Number(limitParam) : undefined;
 
-    const where: any = {};
-    if (typeId && typeId !== "all") where.expense_type_id = BigInt(typeId);
-    if (staffId && staffId !== "all") where.staff_id = BigInt(staffId);
+    const where: Prisma.expensesWhereInput = {};
+    if (typeId && typeId !== "all") {
+      const parsedType = parsePositiveIntId(typeId);
+      if (!parsedType) {
+        return NextResponse.json({ status: "fail", message: "Invalid expense type ID" }, { status: 400 });
+      }
+      where.expense_type_id = parsedType;
+    }
+    if (staffId && staffId !== "all") {
+      const parsedStaff = parsePositiveIntId(staffId);
+      if (!parsedStaff) {
+        return NextResponse.json({ status: "fail", message: "Invalid staff ID" }, { status: 400 });
+      }
+      where.staff_id = parsedStaff;
+    }
     if (fromDate && toDate) {
       where.date = {
         gte: fromDate,
@@ -55,23 +79,22 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    const now = new Date();
-    const todayStr = now.toISOString().split("T")[0];
-    const thisMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const todayStr = getDhakaTodayString();
+    const thisMonthStr = todayStr.slice(0, 7);
 
     let totalAmount = 0;
     let todayAmount = 0;
     let thisMonthAmount = 0;
 
     let formatted = expenses.map((e) => {
-      const amount = parseFloat(String(e.expense_amount || 0));
-      totalAmount += amount;
+      const amount = round2(parseFloat(String(e.expense_amount || 0)) || 0);
+      totalAmount = round2(totalAmount + amount);
 
       if (e.date === todayStr) {
-        todayAmount += amount;
+        todayAmount = round2(todayAmount + amount);
       }
       if (e.date && e.date.startsWith(thisMonthStr)) {
-        thisMonthAmount += amount;
+        thisMonthAmount = round2(thisMonthAmount + amount);
       }
 
       return {
@@ -109,10 +132,13 @@ export async function GET(req: NextRequest) {
       },
       data: formatted,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Expenses GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load expenses" },
+      {
+        status: "fail",
+        message: error instanceof Error ? error.message : "Failed to load expenses",
+      },
       { status: 500 }
     );
   }
@@ -121,29 +147,44 @@ export async function GET(req: NextRequest) {
 // POST: Record New Expense with Financial Outflow
 export async function POST(req: NextRequest) {
   try {
-    const user = await getAuthUser(req);
-    const fallbackUser = await prisma.users.findFirst({ select: { id: true } });
-    const userId = user?.id || (fallbackUser ? Number(fallbackUser.id) : 1);
+    const authResult = await requireAuth(req, { requiredPermission: "expenses" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
 
     const body = await req.json();
     const { expense_type_id, staff_id, expense_amount, expense_details, date, payment_method } = body;
 
-    if (!expense_type_id || !expense_amount) {
+    const expTypeId = parsePositiveIntId(expense_type_id);
+    const parsedAmt = parseFinitePositive(expense_amount);
+    if (!expTypeId || parsedAmt === null) {
       return NextResponse.json(
-        { status: "fail", message: "Expense category and amount are required!" },
+        { status: "fail", message: "Valid expense category and positive amount (> 0) are required!" },
         { status: 400 }
       );
     }
 
-    const expDate = date || new Date().toISOString().split("T")[0];
-    const amountNum = parseFloat(String(expense_amount));
+    let parsedStaffId: bigint | null = null;
+    if (staff_id !== undefined && staff_id !== null && staff_id !== "") {
+      parsedStaffId = parsePositiveIntId(staff_id);
+      if (!parsedStaffId) {
+        return NextResponse.json({ status: "fail", message: "Invalid staff ID!" }, { status: 400 });
+      }
+    }
+
+    if (date && isNaN(new Date(date).getTime())) {
+      return NextResponse.json({ status: "fail", message: "Invalid expense date!" }, { status: 400 });
+    }
+
+    const expDate = date ? toDhakaDateString(date) : getDhakaTodayString();
+    const expDateCol = toDhakaDateColumn(expDate);
+    const amountNum = round2(parsedAmt);
 
     const result = await prisma.$transaction(async (tx) => {
       // 1. Create expense row
       const newExpense = await tx.expenses.create({
         data: {
-          expense_type_id: BigInt(expense_type_id),
-          staff_id: staff_id ? BigInt(staff_id) : null,
+          expense_type_id: expTypeId,
+          staff_id: parsedStaffId,
           expense_amount: amountNum,
           expense_details: expense_details ? String(expense_details).trim() : null,
           date: expDate,
@@ -151,25 +192,26 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      // 2. Record Financial Outflow
+      // 2. Record Financial Outflow atomically
       const finAccount = await getAccountByPaymentMethod(payment_method || "Cash", tx);
-      if (finAccount) {
-        await recordFinancialTransaction(
-          {
-            accountId: finAccount.id,
-            transactionType: "OUTFLOW",
-            amount: amountNum,
-            referenceType: "EXPENSE",
-            referenceId: newExpense.id,
-            referenceNo: `EXP-${newExpense.id}`,
-            date: new Date(expDate),
-            note: expense_details || `Expense: ${expense_type_id}`,
-            userId,
-            allowOverdraft: true,
-          },
-          tx
-        );
+      if (!finAccount) {
+        throw new Error("আর্থিক অ্যাকাউন্ট পাওয়া যায়নি");
       }
+      await recordFinancialTransaction(
+        {
+          accountId: finAccount.id,
+          transactionType: "OUTFLOW",
+          amount: amountNum,
+          referenceType: "EXPENSE",
+          referenceId: newExpense.id,
+          referenceNo: `EXP-${newExpense.id}`,
+          date: expDateCol,
+          note: expense_details || `Expense: ${expTypeId}`,
+          userId,
+          allowOverdraft: true,
+        },
+        tx
+      );
 
       return newExpense;
     });
@@ -194,14 +236,16 @@ export async function POST(req: NextRequest) {
         expense_type_id: Number(result.expense_type_id),
         staff_id: result.staff_id ? Number(result.staff_id) : null,
         user_id: Number(result.user_id),
-        expense_amount: parseFloat(String(result.expense_amount)),
+        expense_amount: round2(parseFloat(String(result.expense_amount)) || 0),
       },
     });
-
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Expense Record Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to record expense" },
+      {
+        status: "fail",
+        message: error instanceof Error ? error.message : "Failed to record expense",
+      },
       { status: 500 }
     );
   }

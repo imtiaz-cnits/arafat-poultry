@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { Prisma } from "@prisma/client";
 import { requireAuth } from "@/lib/auth";
-import { recordInternalFeedIssue, getFeedStockAndProfitability } from "@/lib/feed-service";
+import {
+  recordInternalFeedIssue,
+  updateInternalFeedIssue,
+  deleteInternalFeedIssue,
+  getFeedStockAndProfitability,
+} from "@/lib/feed-service";
+import {
+  parseFinitePositive,
+  parsePositiveIntId,
+  toDhakaDateString,
+} from "@/lib/financial-service";
 import { recordActivity } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
@@ -77,7 +86,6 @@ export async function GET(req: NextRequest) {
           },
         },
         orderBy: { id: "desc" },
-        take: 200,
       }),
       prisma.stock_movements.findMany({
         where: {
@@ -191,7 +199,7 @@ export async function GET(req: NextRequest) {
       const targetType: "POULTRY" | "FISH" = isFish ? "FISH" : "POULTRY";
       const sId = Number(p.supplier_id);
       const key = `${sId}:${targetType}`;
-      const dateStr = p.date ? p.date.toISOString().split("T")[0] : "";
+      const dateStr = p.date ? toDhakaDateString(p.date) : "";
 
       let userNote = "";
       if (moveNote && moveNote.includes(" | সাপ্লায়ার:")) {
@@ -254,7 +262,7 @@ export async function GET(req: NextRequest) {
     const feedStockEntries = groupsChrono
       .map((grp) => {
         const directIssued = taggedIssuedByKey.get(grp.key) || 0;
-        let remAfterDirect = Math.max(0, Number((grp.bought_bags - directIssued).toFixed(2)));
+        const remAfterDirect = Math.max(0, Number((grp.bought_bags - directIssued).toFixed(2)));
 
         const legacyPool = untaggedPool.get(grp.target_type) || 0;
         const legacyDeduct = Math.min(remAfterDirect, legacyPool);
@@ -320,10 +328,10 @@ export async function GET(req: NextRequest) {
         })),
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Internal Feed Issues GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load feed issue records" },
+      { status: "fail", message: error instanceof Error ? error.message : "Failed to load feed issue records" },
       { status: 500 }
     );
   }
@@ -343,6 +351,7 @@ export async function POST(req: NextRequest) {
       feeding_time,
       destination_type,
       destination_id,
+      batch_id,
       destination_name,
       bags,
       bag_weight_kg,
@@ -350,17 +359,53 @@ export async function POST(req: NextRequest) {
       note,
     } = body;
 
-    if (!product_id || !bags || Number(bags) <= 0 || !destination_name) {
+    const prodId = parsePositiveIntId(product_id);
+    const bagsNum = parseFinitePositive(bags);
+    const bagWeightNum =
+      bag_weight_kg !== undefined && bag_weight_kg !== null && bag_weight_kg !== ""
+        ? parseFinitePositive(bag_weight_kg)
+        : 50;
+
+    if (!prodId || bagsNum === null || !destination_name || !String(destination_name).trim()) {
       return NextResponse.json(
         {
           status: "fail",
-          message: "Product, valid bag quantity, and destination name are required!",
+          message: "Product, valid positive bag quantity, and destination name are required!",
         },
         { status: 400 }
       );
     }
+    if (bagWeightNum === null) {
+      return NextResponse.json(
+        { status: "fail", message: "বস্তার ওজন (কেজি) অবশ্যই ০-এর বেশি হতে হবে" },
+        { status: 400 }
+      );
+    }
+    if (date && isNaN(new Date(date).getTime())) {
+      return NextResponse.json({ status: "fail", message: "Invalid issue date" }, { status: 400 });
+    }
+    const parsedDestId =
+      destination_id !== undefined && destination_id !== null && destination_id !== ""
+        ? parsePositiveIntId(destination_id)
+        : null;
+    if (destination_id !== undefined && destination_id !== null && destination_id !== "" && !parsedDestId) {
+      return NextResponse.json({ status: "fail", message: "Invalid destination ID" }, { status: 400 });
+    }
+    const parsedBatchId =
+      batch_id !== undefined && batch_id !== null && batch_id !== ""
+        ? parsePositiveIntId(batch_id)
+        : null;
+    if (batch_id !== undefined && batch_id !== null && batch_id !== "" && !parsedBatchId) {
+      return NextResponse.json({ status: "fail", message: "Invalid fish batch ID" }, { status: 400 });
+    }
 
-    const catTag = destination_type === "FISH_POND" ? "FISH" : "POULTRY";
+    const destTypeNormalized: "POULTRY_FARM" | "FISH_POND" | "FISH_BATCH" =
+      destination_type === "FISH_BATCH"
+        ? "FISH_BATCH"
+        : destination_type === "FISH_POND"
+        ? "FISH_POND"
+        : "POULTRY_FARM";
+    const catTag = destTypeNormalized === "POULTRY_FARM" ? "POULTRY" : "FISH";
     const taggedNote = [
       note ? String(note).trim() : "",
       feeding_time ? `[TIME:${String(feeding_time).trim()}]` : "",
@@ -370,12 +415,13 @@ export async function POST(req: NextRequest) {
       .join(" ");
 
     const result = await recordInternalFeedIssue({
-      productId: product_id,
-      destinationType: destination_type || "POULTRY_FARM",
-      destinationId: destination_id,
-      destinationName: destination_name,
-      bags: Number(bags),
-      bagWeightKg: bag_weight_kg ? Number(bag_weight_kg) : 50,
+      productId: prodId,
+      destinationType: destTypeNormalized,
+      destinationId: parsedDestId,
+      batchId: parsedBatchId,
+      destinationName: String(destination_name).trim(),
+      bags: bagsNum,
+      bagWeightKg: bagWeightNum,
       date: date ? new Date(date) : new Date(),
       note: taggedNote || undefined,
       userId: authResult.user.id,
@@ -404,11 +450,13 @@ export async function POST(req: NextRequest) {
         destination: result.destinationName,
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const err = error as Error & { statusCode?: number };
+    const status = err?.statusCode || (err?.message?.includes("Insufficient stock") ? 400 : 500);
     console.error("Internal Feed Issue POST Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to issue feed" },
-      { status: 500 }
+      { status: "fail", message: err?.message || "Failed to issue feed" },
+      { status }
     );
   }
 }
@@ -419,106 +467,153 @@ export async function PUT(req: NextRequest) {
     if (authResult.errorResponse) return authResult.errorResponse;
 
     const body = await req.json();
-    const { id, product_id, supplier_id, feeding_time, destination_type, destination_id, destination_name, bags, bag_weight_kg, date, note } = body;
-    if (!id) {
-      return NextResponse.json({ status: "fail", message: "রেকর্ড আইডি আবশ্যক" }, { status: 400 });
+    const {
+      id,
+      product_id,
+      supplier_id,
+      feeding_time,
+      destination_type,
+      destination_id,
+      batch_id,
+      destination_name,
+      bags,
+      bag_weight_kg,
+      date,
+      note,
+    } = body;
+
+    const issueId = parsePositiveIntId(id);
+    if (!issueId) {
+      return NextResponse.json({ status: "fail", message: "সঠিক রেকর্ড আইডি আবশ্যক" }, { status: 400 });
     }
 
-    const issueId = BigInt(id);
-    const existing = await prisma.internal_feed_issues.findUnique({
+    let parsedBags: number | undefined;
+    if (bags !== undefined) {
+      const validBags = parseFinitePositive(bags);
+      if (validBags === null) {
+        return NextResponse.json(
+          { status: "fail", message: "বস্তার পরিমাণ অবশ্যই ০-এর বেশি হতে হবে" },
+          { status: 400 }
+        );
+      }
+      parsedBags = validBags;
+    }
+
+    let parsedBagWeight: number | undefined;
+    if (bag_weight_kg !== undefined && bag_weight_kg !== null && bag_weight_kg !== "") {
+      const validW = parseFinitePositive(bag_weight_kg);
+      if (validW === null) {
+        return NextResponse.json(
+          { status: "fail", message: "বস্তার ওজন (কেজি) অবশ্যই ০-এর বেশি হতে হবে" },
+          { status: 400 }
+        );
+      }
+      parsedBagWeight = validW;
+    }
+
+    if (date && isNaN(new Date(date).getTime())) {
+      return NextResponse.json({ status: "fail", message: "Invalid issue date" }, { status: 400 });
+    }
+
+    let parsedProdId: bigint | undefined;
+    if (product_id !== undefined && product_id !== null && product_id !== "") {
+      const validProd = parsePositiveIntId(product_id);
+      if (!validProd) {
+        return NextResponse.json({ status: "fail", message: "Invalid product ID" }, { status: 400 });
+      }
+      parsedProdId = validProd;
+    }
+
+    let parsedDestId: bigint | null | undefined;
+    if (destination_id !== undefined) {
+      if (destination_id === null || destination_id === "") {
+        parsedDestId = null;
+      } else {
+        const validDest = parsePositiveIntId(destination_id);
+        if (!validDest) {
+          return NextResponse.json({ status: "fail", message: "Invalid destination ID" }, { status: 400 });
+        }
+        parsedDestId = validDest;
+      }
+    }
+
+    let parsedBatchId: bigint | null | undefined;
+    if (batch_id !== undefined) {
+      if (batch_id === null || batch_id === "") {
+        parsedBatchId = null;
+      } else {
+        const validBatch = parsePositiveIntId(batch_id);
+        if (!validBatch) {
+          return NextResponse.json({ status: "fail", message: "Invalid fish batch ID" }, { status: 400 });
+        }
+        parsedBatchId = validBatch;
+      }
+    }
+
+    const existingForNote = await prisma.internal_feed_issues.findUnique({
       where: { id: issueId },
+      select: { note: true, destination_type: true },
     });
-    if (!existing) {
-      return NextResponse.json({ status: "fail", message: "হস্তান্তর রেকর্ড পাওয়া যায়নি" }, { status: 404 });
-    }
+    const destTypeNormalized: "POULTRY_FARM" | "FISH_POND" | "FISH_BATCH" | undefined =
+      destination_type === "FISH_BATCH"
+        ? "FISH_BATCH"
+        : destination_type === "FISH_POND"
+        ? "FISH_POND"
+        : destination_type === "POULTRY_FARM"
+        ? "POULTRY_FARM"
+        : undefined;
+    const effectiveCat =
+      (destTypeNormalized || existingForNote?.destination_type || "POULTRY_FARM") === "POULTRY_FARM"
+        ? "POULTRY"
+        : "FISH";
+    const existingSuppMatch = (existingForNote?.note || "").match(/\[FEED_SUPP:(\d+)\]/);
+    const effectiveSuppId = supplier_id
+      ? Number(supplier_id)
+      : existingSuppMatch
+      ? parseInt(existingSuppMatch[1], 10)
+      : null;
 
-    await prisma.$transaction(async (tx) => {
-      // 1. Revert previous stock deduction
-      const oldProd = await tx.products.findUnique({ where: { id: existing.product_id } });
-      if (oldProd) {
-        const curQty = parseFloat(oldProd.quantity || "0");
-        await tx.products.update({
-          where: { id: existing.product_id },
-          data: { quantity: (curQty + Number(existing.bags)).toString() },
-        });
-      }
-      if (existing.destination_type === "FISH_POND" && existing.destination_id) {
-        await tx.fish_batches.updateMany({
-          where: { id: existing.destination_id },
-          data: { accumulated_feed_cost: { decrement: existing.total_cost } },
-        });
-      }
-
-      // 2. Apply new values
-      const newProdId = product_id ? BigInt(product_id) : existing.product_id;
-      const targetProd = await tx.products.findUnique({ where: { id: newProdId } });
-      if (!targetProd) throw new Error("ফিড পণ্য পাওয়া যায়নি");
-
-      const newBags = bags ? Number(bags) : Number(existing.bags);
-      const bagWeight = bag_weight_kg ? Number(bag_weight_kg) : 50;
-      const totalKg = newBags * bagWeight;
-      const costPerBag = parseFloat(targetProd.cost_price || "0");
-      const totalCost = newBags * costPerBag;
-
-      const currentQty = parseFloat(targetProd.quantity || "0");
-      if (currentQty < newBags) {
-        throw new Error(`পর্যাপ্ত স্টক নেই! বর্তমান স্টক: ${currentQty} বস্তা`);
-      }
-
-      await tx.products.update({
-        where: { id: newProdId },
-        data: { quantity: (currentQty - newBags).toString() },
-      });
-
-      const destType = destination_type || existing.destination_type;
-      const destId = destination_id ? BigInt(destination_id) : existing.destination_id;
-      const destName = destination_name || existing.destination_name;
-
-      if (destType === "FISH_POND" && destId) {
-        await tx.fish_batches.updateMany({
-          where: { id: destId },
-          data: { accumulated_feed_cost: { increment: new Prisma.Decimal(totalCost.toFixed(2)) } },
-        });
-      }
-
-      const existingSuppMatch = (existing.note || "").match(/\[FEED_SUPP:(\d+)\]/);
-      const effectiveSuppId = supplier_id ? Number(supplier_id) : existingSuppMatch ? parseInt(existingSuppMatch[1], 10) : null;
-      const catTag = destType === "FISH_POND" ? "FISH" : "POULTRY";
-      const baseNote = note !== undefined ? String(note).trim() : (existing.note || "").replace(/\[FEED_SUPP:\d+\]|\[FEED_CAT:[A-Z]+\]|\[TIME:[^\]]+\]/g, "").trim();
-      const updatedNote = [
+    let composedNote: string | undefined;
+    if (note !== undefined || feeding_time !== undefined || supplier_id !== undefined) {
+      const baseNote = (
+        note !== undefined ? String(note) : existingForNote?.note || ""
+      )
+        .replace(/\[FEED_SUPP:\d+\]|\[FEED_CAT:[A-Z]+\]|\[TIME:[^\]]+\]/g, "")
+        .trim();
+      composedNote = [
         baseNote,
         feeding_time ? `[TIME:${String(feeding_time).trim()}]` : "",
-        effectiveSuppId ? `[FEED_SUPP:${effectiveSuppId}][FEED_CAT:${catTag}]` : "",
+        effectiveSuppId ? `[FEED_SUPP:${effectiveSuppId}][FEED_CAT:${effectiveCat}]` : "",
       ]
         .filter(Boolean)
         .join(" ");
+    }
 
-      await tx.internal_feed_issues.update({
-        where: { id: issueId },
-        data: {
-          product_id: newProdId,
-          destination_type: destType,
-          destination_id: destId,
-          destination_name: destName,
-          bags: new Prisma.Decimal(newBags.toFixed(2)),
-          total_kg: new Prisma.Decimal(totalKg.toFixed(2)),
-          unit_cost_per_kg: new Prisma.Decimal((bagWeight > 0 ? costPerBag / bagWeight : costPerBag).toFixed(2)),
-          total_cost: new Prisma.Decimal(totalCost.toFixed(2)),
-          date: date ? new Date(date) : existing.date,
-          note: updatedNote || null,
-        },
-      });
+    await updateInternalFeedIssue({
+      id: issueId,
+      productId: parsedProdId,
+      destinationType: destTypeNormalized,
+      destinationId: parsedDestId,
+      batchId: parsedBatchId,
+      destinationName: destination_name !== undefined ? String(destination_name).trim() : undefined,
+      bags: parsedBags,
+      bagWeightKg: parsedBagWeight,
+      date: date ? new Date(date) : undefined,
+      note: composedNote,
+      userId: authResult.user.id,
     });
 
     return NextResponse.json({
       status: "success",
-      message: "খাবার প্রদানের রেকর্ড সফলভাবে আপডেট করা হয়েছে",
+      message: "খাবার প্রদানের রেকর্ড সফলভাবে আপডেট করা হয়েছে",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const err = error as Error & { statusCode?: number };
+    const status = err?.statusCode || (err?.message?.includes("Insufficient stock") ? 400 : 500);
     console.error("Internal Feed Issue PUT Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "রেকর্ড আপডেট করতে ব্যর্থ হয়েছে" },
-      { status: 500 }
+      { status: "fail", message: err?.message || "রেকর্ড আপডেট করতে ব্যর্থ হয়েছে" },
+      { status }
     );
   }
 }
@@ -532,51 +627,15 @@ export async function DELETE(req: NextRequest) {
 
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
-    if (!id) {
+    const issueId = parsePositiveIntId(id);
+    if (!issueId) {
       return NextResponse.json(
-        { status: "fail", message: "Issue ID is required" },
+        { status: "fail", message: "Valid Issue ID is required" },
         { status: 400 }
       );
     }
 
-    const issue = await prisma.internal_feed_issues.findUnique({
-      where: { id: BigInt(id) },
-    });
-
-    if (!issue) {
-      return NextResponse.json(
-        { status: "fail", message: "হস্তান্তর রেকর্ড পাওয়া যায়নি" },
-        { status: 404 }
-      );
-    }
-
-    await prisma.$transaction(async (tx) => {
-      // 1. Restore product quantity
-      const prod = await tx.products.findUnique({ where: { id: issue.product_id } });
-      if (prod) {
-        const currentQty = parseFloat(prod.quantity || "0");
-        const restoredQty = currentQty + Number(issue.bags);
-        await tx.products.update({
-          where: { id: issue.product_id },
-          data: { quantity: restoredQty.toString() },
-        });
-      }
-
-      // 2. If destination was fish batch, decrement accumulated_feed_cost
-      if (issue.destination_type === "FISH_POND" && issue.destination_id) {
-        await tx.fish_batches.updateMany({
-          where: { id: issue.destination_id },
-          data: {
-            accumulated_feed_cost: { decrement: issue.total_cost },
-          },
-        });
-      }
-
-      // 3. Delete the issue record
-      await tx.internal_feed_issues.delete({
-        where: { id: BigInt(id) },
-      });
-    });
+    const res = await deleteInternalFeedIssue(issueId, authResult.user.id);
 
     try {
       await recordActivity({
@@ -584,20 +643,22 @@ export async function DELETE(req: NextRequest) {
         userId: authResult.user.id,
         action: "CANCEL",
         module: "Feed Management",
-        entityId: String(id),
-        description: `Cancelled internal feed issue #${id} and restored ${issue.bags} bags to stock`,
+        entityId: String(issueId),
+        description: `Cancelled internal feed issue #${issueId} (${res.issueNo}) and restored ${res.restoredBags} bags to stock`,
       });
     } catch {}
 
     return NextResponse.json({
       status: "success",
-      message: "হস্তান্তর রেকর্ড সফলভাবে বাতিল ও ফিড স্টক ফেরত দেওয়া হয়েছে",
+      message: "হস্তান্তর রেকর্ড সফলভাবে বাতিল ও ফিড স্টক ফেরত দেওয়া হয়েছে",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const err = error as Error & { statusCode?: number };
+    const status = err?.statusCode || 500;
     console.error("Internal Feed Issue DELETE Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to delete issue record" },
-      { status: 500 }
+      { status: "fail", message: err?.message || "Failed to delete issue record" },
+      { status }
     );
   }
 }

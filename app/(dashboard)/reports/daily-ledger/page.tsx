@@ -1,11 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   BookOpen,
-  Calendar,
   Printer,
-  Download,
   Loader2,
   ArrowDownLeft,
   ArrowUpRight,
@@ -13,7 +11,6 @@ import {
   Coins,
   Search,
 } from "lucide-react";
-import { exportReportToPdf } from "@/lib/pdf-export";
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomDatePicker } from "@/components/ui/date-picker";
 import { Pagination , PageSkeleton } from "@/components/ui";
@@ -44,21 +41,6 @@ interface Summary {
 }
 
 export default function DailyLedgerPage() {
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
-
-  async function handleDownloadPdf() {
-    setDownloadingPdf(true);
-    try {
-      await exportReportToPdf(".print-only", {
-        filename: "daily-cashbook-ledger-" + new Date().toISOString().slice(0, 10),
-      });
-    } catch (err) {
-      console.error("PDF download failed:", err);
-    } finally {
-      setDownloadingPdf(false);
-    }
-  }
-
   const [ledger, setLedger] = useState<LedgerItem[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -70,7 +52,7 @@ export default function DailyLedgerPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       setLoading(true);
       const url = `/api/reports/daily-ledger?start_date=${startDate}&end_date=${endDate}`;
@@ -85,15 +67,28 @@ export default function DailyLedgerPage() {
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    setCurrentPage(1);
-    loadData();
   }, [startDate, endDate]);
 
   useEffect(() => {
-    setCurrentPage(1);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      setCurrentPage(1);
+      void loadData();
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadData]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) setCurrentPage(1);
+    });
+    return () => {
+      active = false;
+    };
   }, [search]);
 
   const setPreset = (preset: "today" | "yesterday" | "7days" | "month") => {

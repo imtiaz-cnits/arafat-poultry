@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Truck, X, Loader2 } from "lucide-react";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export interface SupplierData {
   id: number;
@@ -81,8 +82,8 @@ export function SupplierModal({
       } else {
         setError(data.message || "সরবরাহকারী সংরক্ষণ ব্যর্থ হয়েছে");
       }
-    } catch (err: any) {
-      setError(err?.message || "সার্ভার যোগাযোগে ত্রুটি ঘটেছে");
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "সার্ভার যোগাযোগে ত্রুটি ঘটেছে"));
     } finally {
       setLoading(false);
     }

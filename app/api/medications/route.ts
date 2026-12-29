@@ -1,12 +1,50 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
 const CACHE_KEY = "medication_schedules_v1";
 const APPLICATIONS_CACHE_KEY = "medication_applications_v1";
+
+type TxClient = Prisma.TransactionClient;
+
+interface MedicationSchedule {
+  id: number | string;
+  medicine_name: string;
+  target_type: string;
+  target_name: string;
+  disease: string;
+  dosage: string;
+  frequency: string;
+  time_of_day: string;
+  status: string;
+  last_applied_date: string;
+  next_due_date: string;
+  applied_dates: string[];
+  note: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+interface MedicationApplication {
+  id: number | string;
+  schedule_id: number;
+  medicine_name: string;
+  target_type: string;
+  target_name: string;
+  disease: string;
+  dosage: string;
+  frequency: string;
+  time_of_day: string;
+  applied_date: string;
+  applied_at: string;
+  next_due_date: string;
+  note: string;
+}
 
 const DEFAULT_SCHEDULES = [
   {
@@ -107,13 +145,13 @@ const DEFAULT_SCHEDULES = [
   },
 ];
 
-async function getStoredSchedules(): Promise<any[]> {
+async function getStoredSchedules(): Promise<MedicationSchedule[]> {
   try {
     const row = await prisma.cache.findUnique({
       where: { key: CACHE_KEY },
     });
     if (row && row.value) {
-      return JSON.parse(row.value);
+      return JSON.parse(row.value) as MedicationSchedule[];
     }
   } catch (err) {
     console.error("Failed to read medication cache:", err);
@@ -130,13 +168,44 @@ async function getStoredSchedules(): Promise<any[]> {
       },
       update: {},
     });
-  } catch (e) {}
+  } catch {}
 
   return DEFAULT_SCHEDULES;
 }
 
-async function saveSchedules(schedules: any[]) {
-  await prisma.cache.upsert({
+async function getStoredSchedulesLocked(tx: TxClient): Promise<MedicationSchedule[]> {
+  let rows = await tx.$queryRaw<Array<{ key: string; value: string }>>`
+    SELECT \`key\`, \`value\` FROM \`cache\` WHERE \`key\` = ${CACHE_KEY} FOR UPDATE
+  `;
+
+  if (rows.length === 0) {
+    await tx.cache.upsert({
+      where: { key: CACHE_KEY },
+      create: {
+        key: CACHE_KEY,
+        value: JSON.stringify(DEFAULT_SCHEDULES),
+        expiration: 2147483647,
+      },
+      update: {},
+    });
+    rows = await tx.$queryRaw<Array<{ key: string; value: string }>>`
+      SELECT \`key\`, \`value\` FROM \`cache\` WHERE \`key\` = ${CACHE_KEY} FOR UPDATE
+    `;
+  }
+
+  if (rows[0]?.value) {
+    try {
+      const parsed = JSON.parse(rows[0].value);
+      return Array.isArray(parsed) ? (parsed as MedicationSchedule[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [...DEFAULT_SCHEDULES];
+}
+
+async function saveSchedules(schedules: MedicationSchedule[], db: TxClient | typeof prisma = prisma) {
+  await db.cache.upsert({
     where: { key: CACHE_KEY },
     create: {
       key: CACHE_KEY,
@@ -150,14 +219,14 @@ async function saveSchedules(schedules: any[]) {
   });
 }
 
-async function getStoredApplications(): Promise<any[]> {
+async function getStoredApplications(): Promise<MedicationApplication[]> {
   try {
     const row = await prisma.cache.findUnique({
       where: { key: APPLICATIONS_CACHE_KEY },
     });
     if (row && row.value) {
       const parsed = JSON.parse(row.value);
-      return Array.isArray(parsed) ? parsed : [];
+      return Array.isArray(parsed) ? (parsed as MedicationApplication[]) : [];
     }
   } catch (err) {
     console.error("Failed to read medication applications cache:", err);
@@ -165,8 +234,39 @@ async function getStoredApplications(): Promise<any[]> {
   return [];
 }
 
-async function saveApplications(apps: any[]) {
-  await prisma.cache.upsert({
+async function getStoredApplicationsLocked(tx: TxClient): Promise<MedicationApplication[]> {
+  let rows = await tx.$queryRaw<Array<{ key: string; value: string }>>`
+    SELECT \`key\`, \`value\` FROM \`cache\` WHERE \`key\` = ${APPLICATIONS_CACHE_KEY} FOR UPDATE
+  `;
+
+  if (rows.length === 0) {
+    await tx.cache.upsert({
+      where: { key: APPLICATIONS_CACHE_KEY },
+      create: {
+        key: APPLICATIONS_CACHE_KEY,
+        value: JSON.stringify([]),
+        expiration: 2147483647,
+      },
+      update: {},
+    });
+    rows = await tx.$queryRaw<Array<{ key: string; value: string }>>`
+      SELECT \`key\`, \`value\` FROM \`cache\` WHERE \`key\` = ${APPLICATIONS_CACHE_KEY} FOR UPDATE
+    `;
+  }
+
+  if (rows[0]?.value) {
+    try {
+      const parsed = JSON.parse(rows[0].value);
+      return Array.isArray(parsed) ? (parsed as MedicationApplication[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+async function saveApplications(apps: MedicationApplication[], db: TxClient | typeof prisma = prisma) {
+  await db.cache.upsert({
     where: { key: APPLICATIONS_CACHE_KEY },
     create: {
       key: APPLICATIONS_CACHE_KEY,
@@ -183,6 +283,8 @@ async function saveApplications(apps: any[]) {
 // GET: List all medication schedules & applied history
 export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "medications" });
+    if (authResult.errorResponse) return authResult.errorResponse;
     const [list, applications] = await Promise.all([
       getStoredSchedules(),
       getStoredApplications(),
@@ -192,9 +294,9 @@ export async function GET(req: NextRequest) {
       data: list,
       applications,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load medications" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load medications") },
       { status: 500 }
     );
   }
@@ -203,6 +305,9 @@ export async function GET(req: NextRequest) {
 // POST: Add new medication schedule
 export async function POST(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "medications" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const body = await req.json();
     const {
       medicine_name,
@@ -224,50 +329,54 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const currentList = await getStoredSchedules();
-    const newId = currentList.length > 0 ? Math.max(...currentList.map((x: any) => Number(x.id) || 0)) + 1 : 1;
-    const todayStr = new Date().toISOString().split("T")[0];
+    const newRecord = await prisma.$transaction(async (tx) => {
+      const currentList = await getStoredSchedulesLocked(tx);
+      const newId = currentList.length > 0 ? Math.max(...currentList.map((x) => Number(x.id) || 0)) + 1 : 1;
+      const todayStr = new Date().toISOString().split("T")[0];
 
-    const newRecord = {
-      id: newId,
-      medicine_name: String(medicine_name).trim(),
-      target_type: target_type || "POULTRY",
-      target_name: String(target_name).trim(),
-      disease: disease ? String(disease).trim() : "নিয়মিত পরিচর্যা ও রোগ প্রতিরোধ",
-      dosage: String(dosage).trim(),
-      frequency: frequency || "DAILY",
-      time_of_day: time_of_day || "MORNING",
-      status: "ACTIVE",
-      last_applied_date: last_applied_date || "",
-      next_due_date: next_due_date || todayStr,
-      applied_dates: [] as string[],
-      note: note ? String(note).trim() : "",
-      created_at: new Date().toISOString(),
-    };
+      const record = {
+        id: newId,
+        medicine_name: String(medicine_name).trim(),
+        target_type: target_type || "POULTRY",
+        target_name: String(target_name).trim(),
+        disease: disease ? String(disease).trim() : "নিয়মিত পরিচর্যা ও রোগ প্রতিরোধ",
+        dosage: String(dosage).trim(),
+        frequency: frequency || "DAILY",
+        time_of_day: time_of_day || "MORNING",
+        status: "ACTIVE",
+        last_applied_date: last_applied_date || "",
+        next_due_date: next_due_date || todayStr,
+        applied_dates: [] as string[],
+        note: note ? String(note).trim() : "",
+        created_at: new Date().toISOString(),
+      };
 
-    currentList.unshift(newRecord);
-    await saveSchedules(currentList);
+      currentList.unshift(record);
+      await saveSchedules(currentList, tx);
 
-    try {
-      const authUser = await getAuthUser(req);
-      await recordActivity({
-        req,
-        userId: authUser?.id,
-        action: "CREATE",
-        module: "Medication & Vaccine",
-        entityId: String(newId),
-        description: `Created medicine schedule "${newRecord.medicine_name}" for ${newRecord.target_name} (${newRecord.dosage})`,
-      });
-    } catch {}
+      try {
+        await recordActivity({
+          req,
+          userId,
+          action: "CREATE",
+          module: "Medication & Vaccine",
+          entityId: String(newId),
+          description: `Created medicine schedule "${record.medicine_name}" for ${record.target_name} (${record.dosage})`,
+          tx,
+        });
+      } catch {}
+
+      return record;
+    });
 
     return NextResponse.json({
       status: "success",
       message: "ওষুধ ও ভ্যাকসিন শিডিউল সফলভাবে সংরক্ষিত হয়েছে",
       data: newRecord,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to record medication" },
+      { status: "fail", message: getErrorMessage(error, "Failed to record medication") },
       { status: 500 }
     );
   }
@@ -276,6 +385,9 @@ export async function POST(req: NextRequest) {
 // PUT: Update a medication schedule
 export async function PUT(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "medications" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const body = await req.json();
     const {
       id,
@@ -302,49 +414,57 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    const currentList = await getStoredSchedules();
-    const idx = currentList.findIndex((x: any) => Number(x.id) === Number(id));
-    if (idx === -1) {
+    const updatedRecord = await prisma.$transaction(async (tx) => {
+      const currentList = await getStoredSchedulesLocked(tx);
+      const idx = currentList.findIndex((x) => Number(x.id) === Number(id));
+      if (idx === -1) {
+        return null;
+      }
+
+      currentList[idx] = {
+        ...currentList[idx],
+        medicine_name: String(medicine_name).trim(),
+        target_type: target_type || currentList[idx].target_type,
+        target_name: String(target_name).trim(),
+        disease: disease ? String(disease).trim() : currentList[idx].disease,
+        dosage: String(dosage).trim(),
+        frequency: frequency || currentList[idx].frequency,
+        time_of_day: time_of_day || currentList[idx].time_of_day,
+        last_applied_date: last_applied_date !== undefined ? last_applied_date : currentList[idx].last_applied_date,
+        next_due_date: next_due_date || currentList[idx].next_due_date,
+        note: note !== undefined ? String(note).trim() : currentList[idx].note,
+        updated_at: new Date().toISOString(),
+      };
+
+      await saveSchedules(currentList, tx);
+
+      try {
+        await recordActivity({
+          req,
+          userId,
+          action: "UPDATE",
+          module: "Medication & Vaccine",
+          entityId: String(id),
+          description: `Updated medicine schedule "${currentList[idx].medicine_name}" for ${currentList[idx].target_name}`,
+          tx,
+        });
+      } catch {}
+
+      return currentList[idx];
+    });
+
+    if (!updatedRecord) {
       return NextResponse.json({ status: "fail", message: "শিডিউল পাওয়া যায়নি" }, { status: 404 });
     }
-
-    currentList[idx] = {
-      ...currentList[idx],
-      medicine_name: String(medicine_name).trim(),
-      target_type: target_type || currentList[idx].target_type,
-      target_name: String(target_name).trim(),
-      disease: disease ? String(disease).trim() : currentList[idx].disease,
-      dosage: String(dosage).trim(),
-      frequency: frequency || currentList[idx].frequency,
-      time_of_day: time_of_day || currentList[idx].time_of_day,
-      last_applied_date: last_applied_date !== undefined ? last_applied_date : currentList[idx].last_applied_date,
-      next_due_date: next_due_date || currentList[idx].next_due_date,
-      note: note !== undefined ? String(note).trim() : currentList[idx].note,
-      updated_at: new Date().toISOString(),
-    };
-
-    await saveSchedules(currentList);
-
-    try {
-      const authUser = await getAuthUser(req);
-      await recordActivity({
-        req,
-        userId: authUser?.id,
-        action: "UPDATE",
-        module: "Medication & Vaccine",
-        entityId: String(id),
-        description: `Updated medicine schedule "${currentList[idx].medicine_name}" for ${currentList[idx].target_name}`,
-      });
-    } catch {}
 
     return NextResponse.json({
       status: "success",
       message: "ওষুধ ও ভ্যাকসিন শিডিউল সফলভাবে আপডেট করা হয়েছে",
-      data: currentList[idx],
+      data: updatedRecord,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to update medication schedule" },
+      { status: "fail", message: getErrorMessage(error, "Failed to update medication schedule") },
       { status: 500 }
     );
   }
@@ -353,6 +473,9 @@ export async function PUT(req: NextRequest) {
 // PATCH: Apply a scheduled medication and record it into Poultry / Fish applied history
 export async function PATCH(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "medications" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const body = await req.json();
     const { id, applied_date, note } = body;
 
@@ -363,91 +486,96 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const [currentList, currentApps] = await Promise.all([
-      getStoredSchedules(),
-      getStoredApplications(),
-    ]);
+    const patchOutcome = await prisma.$transaction(async (tx) => {
+      // Lock cache rows in deterministic key order ("medication_applications_v1" < "medication_schedules_v1")
+      const currentApps = await getStoredApplicationsLocked(tx);
+      const currentList = await getStoredSchedulesLocked(tx);
 
-    const idx = currentList.findIndex((x: any) => Number(x.id) === Number(id));
-    if (idx === -1) {
+      const idx = currentList.findIndex((x) => Number(x.id) === Number(id));
+      if (idx === -1) {
+        return null;
+      }
+
+      const schedule = currentList[idx];
+      const applyDate =
+        applied_date && String(applied_date).trim()
+          ? String(applied_date).trim()
+          : new Date().toISOString().split("T")[0];
+
+      const existingDates: string[] = Array.isArray(schedule.applied_dates)
+        ? schedule.applied_dates
+        : [];
+      const updatedDates = existingDates.includes(applyDate)
+        ? existingDates
+        : [applyDate, ...existingDates];
+
+      currentList[idx] = {
+        ...schedule,
+        last_applied_date: applyDate,
+        applied_dates: updatedDates,
+        updated_at: new Date().toISOString(),
+      };
+
+      const newAppId =
+        currentApps.length > 0
+          ? Math.max(...currentApps.map((a) => Number(a.id) || 0)) + 1
+          : 1;
+
+      const appRecord = {
+        id: newAppId,
+        schedule_id: Number(schedule.id),
+        medicine_name: schedule.medicine_name,
+        target_type: schedule.target_type || "POULTRY",
+        target_name: schedule.target_name,
+        disease: schedule.disease || "",
+        dosage: schedule.dosage,
+        frequency: schedule.frequency || "DAILY",
+        time_of_day: schedule.time_of_day || "MORNING",
+        applied_date: applyDate,
+        applied_at: new Date().toISOString(),
+        next_due_date: schedule.next_due_date || applyDate,
+        note:
+          note !== undefined && String(note).trim()
+            ? String(note).trim()
+            : schedule.note || "",
+      };
+
+      currentApps.unshift(appRecord);
+
+      await saveSchedules(currentList, tx);
+      await saveApplications(currentApps, tx);
+
+      try {
+        await recordActivity({
+          req,
+          userId,
+          action: "APPLY",
+          module: "Medication & Vaccine",
+          entityId: String(schedule.id),
+          description: `Applied medicine "${schedule.medicine_name}" (${schedule.target_type}) to ${schedule.target_name} on ${applyDate}`,
+          tx,
+        });
+      } catch {}
+
+      return { schedule: currentList[idx], application: appRecord };
+    });
+
+    if (!patchOutcome) {
       return NextResponse.json(
         { status: "fail", message: "শিডিউল পাওয়া যায়নি" },
         { status: 404 }
       );
     }
 
-    const schedule = currentList[idx];
-    const applyDate =
-      applied_date && String(applied_date).trim()
-        ? String(applied_date).trim()
-        : new Date().toISOString().split("T")[0];
-
-    const existingDates: string[] = Array.isArray(schedule.applied_dates)
-      ? schedule.applied_dates
-      : [];
-    const updatedDates = existingDates.includes(applyDate)
-      ? existingDates
-      : [applyDate, ...existingDates];
-
-    currentList[idx] = {
-      ...schedule,
-      last_applied_date: applyDate,
-      applied_dates: updatedDates,
-      updated_at: new Date().toISOString(),
-    };
-
-    const newAppId =
-      currentApps.length > 0
-        ? Math.max(...currentApps.map((a: any) => Number(a.id) || 0)) + 1
-        : 1;
-
-    const appRecord = {
-      id: newAppId,
-      schedule_id: Number(schedule.id),
-      medicine_name: schedule.medicine_name,
-      target_type: schedule.target_type || "POULTRY",
-      target_name: schedule.target_name,
-      disease: schedule.disease || "",
-      dosage: schedule.dosage,
-      frequency: schedule.frequency || "DAILY",
-      time_of_day: schedule.time_of_day || "MORNING",
-      applied_date: applyDate,
-      applied_at: new Date().toISOString(),
-      next_due_date: schedule.next_due_date || applyDate,
-      note:
-        note !== undefined && String(note).trim()
-          ? String(note).trim()
-          : schedule.note || "",
-    };
-
-    currentApps.unshift(appRecord);
-
-    await Promise.all([
-      saveSchedules(currentList),
-      saveApplications(currentApps),
-    ]);
-
-    try {
-      const authUser = await getAuthUser(req);
-      await recordActivity({
-        req,
-        userId: authUser?.id,
-        action: "APPLY",
-        module: "Medication & Vaccine",
-        entityId: String(schedule.id),
-        description: `Applied medicine "${schedule.medicine_name}" (${schedule.target_type}) to ${schedule.target_name} on ${applyDate}`,
-      });
-    } catch {}
-
     return NextResponse.json({
       status: "success",
       message: "ওষুধ সফলভাবে প্রয়োগ হিসেবে সংরক্ষণ করা হয়েছে!",
-      data: currentList[idx],
-      application: appRecord,
+      data: patchOutcome.schedule,
+      application: patchOutcome.application,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "ওষুধ প্রয়োগ সংরক্ষণ ব্যর্থ হয়েছে" },
+      { status: "fail", message: getErrorMessage(error, "ওষুধ প্রয়োগ সংরক্ষণ ব্যর্থ হয়েছে") },
       { status: 500 }
     );
   }
@@ -456,50 +584,53 @@ export async function PATCH(req: NextRequest) {
 // DELETE: Delete a schedule or an applied medication record
 export async function DELETE(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req, { requiredPermission: "medications" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
     const { searchParams } = new URL(req.url);
     const applicationId = Number(searchParams.get("application_id"));
     const id = Number(searchParams.get("id"));
 
     if (applicationId) {
-      const [currentApps, currentSchedules] = await Promise.all([
-        getStoredApplications(),
-        getStoredSchedules(),
-      ]);
-      const targetApp = currentApps.find((a: any) => Number(a.id) === applicationId);
-      const updatedApps = currentApps.filter((a: any) => Number(a.id) !== applicationId);
-      await saveApplications(updatedApps);
+      await prisma.$transaction(async (tx) => {
+        const currentApps = await getStoredApplicationsLocked(tx);
+        const currentSchedules = await getStoredSchedulesLocked(tx);
+        const targetApp = currentApps.find((a) => Number(a.id) === applicationId);
+        const updatedApps = currentApps.filter((a) => Number(a.id) !== applicationId);
+        await saveApplications(updatedApps, tx);
 
-      // Sync applied_dates on parent schedule if no remaining application exists for that schedule + date
-      if (targetApp) {
-        const stillHasSameDate = updatedApps.some(
-          (a: any) =>
-            Number(a.schedule_id) === Number(targetApp.schedule_id) &&
-            a.applied_date === targetApp.applied_date
-        );
-        if (!stillHasSameDate) {
-          const sIdx = currentSchedules.findIndex(
-            (s: any) => Number(s.id) === Number(targetApp.schedule_id)
+        // Sync applied_dates on parent schedule if no remaining application exists for that schedule + date
+        if (targetApp) {
+          const stillHasSameDate = updatedApps.some(
+            (a) =>
+              Number(a.schedule_id) === Number(targetApp.schedule_id) &&
+              a.applied_date === targetApp.applied_date
           );
-          if (sIdx !== -1 && Array.isArray(currentSchedules[sIdx].applied_dates)) {
-            currentSchedules[sIdx].applied_dates = currentSchedules[sIdx].applied_dates.filter(
-              (d: string) => d !== targetApp.applied_date
+          if (!stillHasSameDate) {
+            const sIdx = currentSchedules.findIndex(
+              (s) => Number(s.id) === Number(targetApp.schedule_id)
             );
-            await saveSchedules(currentSchedules);
+            if (sIdx !== -1 && Array.isArray(currentSchedules[sIdx].applied_dates)) {
+              currentSchedules[sIdx].applied_dates = currentSchedules[sIdx].applied_dates.filter(
+                (d: string) => d !== targetApp.applied_date
+              );
+              await saveSchedules(currentSchedules, tx);
+            }
           }
         }
-      }
 
-      try {
-        const authUser = await getAuthUser(req);
-        await recordActivity({
-          req,
-          userId: authUser?.id,
-          action: "DELETE",
-          module: "Medication & Vaccine",
-          entityId: String(applicationId),
-          description: `Deleted applied medication log #${applicationId}`,
-        });
-      } catch {}
+        try {
+          await recordActivity({
+            req,
+            userId,
+            action: "DELETE",
+            module: "Medication & Vaccine",
+            entityId: String(applicationId),
+            description: `Deleted applied medication log #${applicationId}`,
+            tx,
+          });
+        } catch {}
+      });
 
       return NextResponse.json({
         status: "success",
@@ -511,29 +642,31 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ status: "fail", message: "ID is required" }, { status: 400 });
     }
 
-    let currentList = await getStoredSchedules();
-    currentList = currentList.filter((x: any) => Number(x.id) !== id);
-    await saveSchedules(currentList);
+    await prisma.$transaction(async (tx) => {
+      const currentList = await getStoredSchedulesLocked(tx);
+      const nextList = currentList.filter((x) => Number(x.id) !== id);
+      await saveSchedules(nextList, tx);
 
-    try {
-      const authUser = await getAuthUser(req);
-      await recordActivity({
-        req,
-        userId: authUser?.id,
-        action: "DELETE",
-        module: "Medication & Vaccine",
-        entityId: String(id),
-        description: `Deleted medicine/vaccine schedule #${id}`,
-      });
-    } catch {}
+      try {
+        await recordActivity({
+          req,
+          userId,
+          action: "DELETE",
+          module: "Medication & Vaccine",
+          entityId: String(id),
+          description: `Deleted medicine/vaccine schedule #${id}`,
+          tx,
+        });
+      } catch {}
+    });
 
     return NextResponse.json({
       status: "success",
       message: "ওষুধ শিডিউল সফলভাবে মুছে ফেলা হয়েছে",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to delete" },
+      { status: "fail", message: getErrorMessage(error, "Failed to delete") },
       { status: 500 }
     );
   }

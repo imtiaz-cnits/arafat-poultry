@@ -1,21 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { safeFetchJson } from "@/lib/client-fetch";
 import {
   FileSpreadsheet,
   Search,
-  Calendar,
   Printer,
-  Download,
   Loader2,
   TrendingUp,
   CreditCard,
   AlertCircle,
   DollarSign,
-  ArrowUpRight,
-  Filter,
 } from "lucide-react";
-import { exportReportToPdf } from "@/lib/pdf-export";
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomDatePicker } from "@/components/ui/date-picker";
 import { Pagination , PageSkeleton } from "@/components/ui";
@@ -51,27 +48,14 @@ interface Summary {
 }
 
 export default function SalesReportPage() {
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
-
-  async function handleDownloadPdf() {
-    setDownloadingPdf(true);
-    try {
-      await exportReportToPdf(".print-only", {
-        filename: "comprehensive-sales-report-" + new Date().toISOString().slice(0, 10),
-      });
-    } catch (err) {
-      console.error("PDF download failed:", err);
-    } finally {
-      setDownloadingPdf(false);
-    }
-  }
-
   const [orders, setOrders] = useState<SalesOrder[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
 
   // Filters
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
@@ -79,40 +63,54 @@ export default function SalesReportPage() {
   const [userRole, setUserRole] = useState("admin");
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem("user");
-      if (raw) {
-        const u = JSON.parse(raw);
-        if (u.role) setUserRole(u.role);
-      }
-    } catch {}
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      try {
+        const raw = localStorage.getItem("user");
+        if (raw) {
+          const u = JSON.parse(raw);
+          if (u.role) setUserRole(u.role);
+        }
+      } catch {}
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const canSeeProfit = userRole === "admin" || userRole === "super_admin";
 
-  const loadData = async () => {
+  const loadData = useCallback(async (signal?: AbortSignal) => {
     try {
       setLoading(true);
-      let url = `/api/reports/sales?search=${encodeURIComponent(search)}`;
+      let url = `/api/reports/sales?search=${encodeURIComponent(debouncedSearch)}`;
       if (startDate) url += `&start_date=${startDate}`;
       if (endDate) url += `&end_date=${endDate}`;
 
-      const res = await fetch(url);
-      const data = await res.json();
-      if (data.status === "success") {
-        setOrders(data.data);
-        setSummary(data.summary);
+      const res = await safeFetchJson(url, { signal });
+      if (res.aborted) return;
+      if (res.ok && res.data?.status === "success") {
+        setOrders(res.data.data);
+        setSummary(res.data.summary);
       }
-    } catch (err) {
-      console.error(err);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+        setInitialLoaded(true);
+      }
     }
-  };
+  }, [debouncedSearch, startDate, endDate]);
 
   useEffect(() => {
-    loadData();
-  }, [search, startDate, endDate]);
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        void loadData(controller.signal);
+      }
+    });
+    return () => controller.abort();
+  }, [loadData]);
 
   const setPreset = (preset: "today" | "yesterday" | "7days" | "month" | "all") => {
     const now = new Date();
@@ -148,7 +146,7 @@ export default function SalesReportPage() {
   const startIndex = (currentPage - 1) * pageSize;
   const displayedOrders = orders.slice(startIndex, startIndex + pageSize);
 
-  if (loading && orders.length === 0) {
+  if (loading && !initialLoaded) {
 
     return <PageSkeleton />;
 

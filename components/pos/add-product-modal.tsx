@@ -1,14 +1,28 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { X, Plus, Loader2, PackagePlus, Home, CheckCircle2 } from "lucide-react";
 import { CustomSelect, SelectOption } from "@/components/ui/custom-select";
 import { useToast } from "@/components/ui/toast";
 
+interface CreatedProductPayload {
+  id: number;
+  product_name: string;
+  name?: string;
+  quantity?: number;
+  sell_price?: number;
+  cost_price?: number;
+  category_id?: number | string | null;
+  category?: string;
+  unit?: string;
+  img_url?: string;
+  [key: string]: unknown;
+}
+
 interface AddProductModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onProductCreated: (product: any) => void;
+  onProductCreated(product: CreatedProductPayload): void;
 }
 
 interface ChickenShedStockOption {
@@ -36,6 +50,42 @@ export function AddProductModal({
   onClose,
   onProductCreated,
 }: AddProductModalProps) {
+  if (!isOpen) return null;
+  return <AddProductModalInner onClose={onClose} onProductCreated={onProductCreated} />;
+}
+
+interface ApiCategoryOption {
+  id: number | string;
+  category_name?: string;
+}
+
+interface ApiUnitOption {
+  id: number | string;
+  unit_name?: string;
+}
+
+interface ApiFlockOption {
+  id: number | string;
+  flock_code: string;
+  shed_name: string;
+  breed: string;
+  current_birds?: number;
+  current_birds_count?: number;
+  adult_birds?: number;
+  medium_birds?: number;
+  age_total_days?: number;
+  age_display?: string;
+  avg_weight_display?: string;
+  linked_product?: ChickenShedStockOption["linked_product"];
+}
+
+function AddProductModalInner({
+  onClose,
+  onProductCreated,
+}: {
+  onClose: () => void;
+  onProductCreated: AddProductModalProps["onProductCreated"];
+}) {
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
 
@@ -69,20 +119,46 @@ export function AddProductModal({
     { value: "2", label: "কেজি (Kg)" },
   ]);
 
-  const isChickenCategory = useMemo(() => {
-    if (String(categoryId) === "4") return true;
-    const matched = categoryOptions.find((c) => String(c.value) === String(categoryId));
-    const lbl = (matched?.label || "").toLowerCase();
-    return lbl.includes("মুরগি") || lbl.includes("chicken") || lbl.includes("poultry");
-  }, [categoryId, categoryOptions]);
+  const isChickenSelected = useCallback(
+    (catId: string, opts: SelectOption[]) => {
+      if (String(catId) === "4") return true;
+      const matched = opts.find((c) => String(c.value) === String(catId));
+      const lbl = (matched?.label || "").toLowerCase();
+      return lbl.includes("মুরগি") || lbl.includes("chicken") || lbl.includes("poultry");
+    },
+    []
+  );
+
+  const isChickenCategory = useMemo(
+    () => isChickenSelected(categoryId, categoryOptions),
+    [categoryId, categoryOptions, isChickenSelected]
+  );
 
   const selectedFlock = useMemo(
     () => chickenSheds.find((s) => String(s.id) === String(selectedFlockId)) || null,
     [chickenSheds, selectedFlockId]
   );
 
+  const applyShedSelection = useCallback((shed: ChickenShedStockOption, currentSellPrice = "") => {
+    setSelectedFlockId(String(shed.id));
+    const isAdult = shed.age_total_days >= 120;
+    const defaultName =
+      shed.linked_product?.product_name ||
+      `${isAdult ? "বড় মুরগি" : "মাঝারি মুরগি"} - ${shed.breed} (${shed.shed_name})`;
+    setProductName(defaultName);
+    setChickenWeight(shed.linked_product?.weight_display || shed.avg_weight_display || "");
+    setQuantity(String(shed.linked_product ? shed.linked_product.quantity : shed.current_birds));
+    if (shed.linked_product?.sell_price) {
+      setSellPrice(String(shed.linked_product.sell_price));
+    } else if (!currentSellPrice) {
+      setSellPrice(isAdult ? "250" : "190");
+    }
+    setUnitId("3");
+  }, []);
+
   // Fetch dynamic categories, units, and live Chicken Stock sheds
   useEffect(() => {
+    let active = true;
     async function loadMeta() {
       try {
         const [catRes, unitRes, flocksRes] = await Promise.all([
@@ -91,12 +167,12 @@ export function AddProductModal({
           fetch("/api/egg/flocks").catch(() => null),
         ]);
 
-        if (catRes && catRes.ok) {
+        if (active && catRes && catRes.ok) {
           const catJson = await catRes.json();
           if (catJson.status === "success" && Array.isArray(catJson.data) && catJson.data.length > 0) {
             setCategoryOptions(
-              catJson.data
-                .filter((c: any) => {
+              (catJson.data as ApiCategoryOption[])
+                .filter((c) => {
                   const cName = (c.category_name || "").toLowerCase();
                   return (
                     String(c.id) !== "1" &&
@@ -105,38 +181,38 @@ export function AddProductModal({
                     !cName.includes("বস্তা")
                   );
                 })
-                .map((c: any) => ({
+                .map((c) => ({
                   value: String(c.id),
-                  label: c.category_name,
+                  label: c.category_name || "",
                 }))
             );
           }
         }
 
-        if (unitRes && unitRes.ok) {
+        if (active && unitRes && unitRes.ok) {
           const unitJson = await unitRes.json();
           if (unitJson.status === "success" && Array.isArray(unitJson.data) && unitJson.data.length > 0) {
             setUnitOptions(
-              unitJson.data
-                .filter((u: any) => {
+              (unitJson.data as ApiUnitOption[])
+                .filter((u) => {
                   const uName = (u.unit_name || "").toLowerCase();
                   return String(u.id) !== "1" && !uName.includes("bag") && !uName.includes("বস্তা");
                 })
-                .map((u: any) => ({
+                .map((u) => ({
                   value: String(u.id),
-                  label: u.unit_name,
+                  label: u.unit_name || "",
                 }))
             );
           }
         }
 
-        if (flocksRes && flocksRes.ok) {
+        if (active && flocksRes && flocksRes.ok) {
           const flocksJson = await flocksRes.json();
           if (flocksJson.status === "success" && Array.isArray(flocksJson.data)) {
             // Strictly match Chicken Stock page: Only Stage 2 (মাঝারি: 45-119d) & Stage 3 (বড় মুরগি: 120d+)
-            const sellableSheds: ChickenShedStockOption[] = flocksJson.data
-              .filter((f: any) => (f.age_total_days ?? 0) >= 45)
-              .map((f: any) => ({
+            const sellableSheds: ChickenShedStockOption[] = (flocksJson.data as ApiFlockOption[])
+              .filter((f) => (f.age_total_days ?? 0) >= 45)
+              .map((f) => ({
                 id: Number(f.id),
                 flock_code: f.flock_code,
                 shed_name: f.shed_name,
@@ -157,58 +233,27 @@ export function AddProductModal({
       }
     }
 
-    if (isOpen) {
-      loadMeta();
-    }
-  }, [isOpen]);
+    void loadMeta();
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  const applyShedSelection = (shed: ChickenShedStockOption) => {
-    setSelectedFlockId(String(shed.id));
-    const isAdult = shed.age_total_days >= 120;
-    const defaultName =
-      shed.linked_product?.product_name ||
-      `${isAdult ? "বড় মুরগি" : "মাঝারি মুরগি"} - ${shed.breed} (${shed.shed_name})`;
-    setProductName(defaultName);
-    setChickenWeight(shed.linked_product?.weight_display || shed.avg_weight_display || "");
-    setQuantity(String(shed.linked_product ? shed.linked_product.quantity : shed.current_birds));
-    if (shed.linked_product?.sell_price) {
-      setSellPrice(String(shed.linked_product.sell_price));
-    } else if (!sellPrice) {
-      setSellPrice(isAdult ? "250" : "190");
-    }
-    setUnitId("3");
-  };
-
-  // Auto-switch default unit & pre-select shed when category changes
-  useEffect(() => {
-    if (categoryId === "2") {
-      setUnitId("3"); // Piece for eggs
+  const handleCategorySelect = (nextCatId: string) => {
+    setCategoryId(nextCatId);
+    if (nextCatId === "2") {
+      setUnitId("3");
       setSelectedFlockId("");
-    } else if (categoryId === "3") {
-      setUnitId("2"); // Kg for fish
+    } else if (nextCatId === "3") {
+      setUnitId("2");
       setSelectedFlockId("");
-    } else if (isChickenCategory) {
-      setUnitId("3"); // Piece for chicken
+    } else if (isChickenSelected(nextCatId, categoryOptions)) {
+      setUnitId("3");
       if (chickenSheds.length > 0 && !selectedFlockId) {
-        applyShedSelection(chickenSheds[0]);
+        applyShedSelection(chickenSheds[0], sellPrice);
       }
     }
-  }, [categoryId, isChickenCategory, chickenSheds]);
-
-  // Reset form when modal opens
-  useEffect(() => {
-    if (isOpen) {
-      setProductName("");
-      setSellPrice("");
-      setCostPrice("");
-      setQuantity("100");
-      setProductCode("");
-      setSelectedFlockId("");
-      setChickenWeight("");
-    }
-  }, [isOpen]);
-
-  if (!isOpen) return null;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -354,7 +399,7 @@ export function AddProductModal({
       } else {
         toast.error(data.message || "পণ্য যোগ করতে সমস্যা হয়েছে", "ত্রুটি");
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Product create error:", err);
       toast.error("সার্ভার ত্রুটি, পুনরায় চেষ্টা করুন", "ত্রুটি");
     } finally {
@@ -401,7 +446,7 @@ export function AddProductModal({
               <CustomSelect
                 options={categoryOptions}
                 value={categoryId}
-                onChange={(val) => setCategoryId(String(val))}
+                onChange={(val) => handleCategorySelect(String(val))}
                 placeholder="ক্যাটাগরি নির্বাচন করুন"
               />
             </div>

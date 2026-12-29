@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, useMemo, Suspense } from "react";
+import { useCallback, useEffect, useState, useMemo, Suspense, useRef } from "react";
+import { getErrorMessage } from "@/lib/error-utils";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -10,16 +11,11 @@ import {
   Search,
   Calendar,
   Clock,
-  ShoppingCart,
-  Truck,
   ArrowRight,
   CheckSquare,
   Check,
   X,
   Loader2,
-  Barcode,
-  Layers,
-  Sparkles,
   Eye,
   FileText,
   Printer,
@@ -29,7 +25,7 @@ import {
 import { formatBdCurrency } from "@/lib/utils";
 import { CustomSelect, Pagination , PageSkeleton } from "@/components/ui";
 import { CustomDatePicker } from "@/components/ui/date-picker";
-import { formatBoxAndPcs, formatTileOrItemQty, parseBoxAndPcs } from "@/lib/tiles-calculator";
+import { formatTileOrItemQty } from "@/lib/tiles-calculator";
 import { useToast } from "@/components/ui/toast";
 
 interface ReturnItem {
@@ -106,7 +102,7 @@ function ReturnsManagementContent() {
 
   // History List State
   const [returnsList, setReturnsList] = useState<ReturnItem[]>([]);
-  const [summary, setSummary] = useState<SummaryData | null>(null);
+  const [, setSummary] = useState<SummaryData | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Search & Filters
@@ -131,9 +127,10 @@ function ReturnsManagementContent() {
   const [modalReturnDate, setModalReturnDate] = useState(new Date().toISOString().split("T")[0]);
   const [modalReturnNote, setModalReturnNote] = useState("");
   const [submittingReturn, setSubmittingReturn] = useState(false);
+  const submitInFlightRef = useRef(false);
 
   // 1. Fetch History List
-  const fetchReturnList = async (tab: "sales" | "purchase") => {
+  const fetchReturnList = useCallback(async (tab: "sales" | "purchase") => {
     try {
       setLoading(true);
       const url = `/api/returns?type=${tab}`;
@@ -152,61 +149,10 @@ function ReturnsManagementContent() {
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchReturnList(activeTab);
-  }, [activeTab]);
-
-  // Handle URL Query Params
-  useEffect(() => {
-    const tabParam = searchParams.get("tab");
-    const orderNoParam = searchParams.get("order_no");
-    const purchaseNoParam = searchParams.get("purchase_no");
-
-    if (tabParam === "purchase" || purchaseNoParam) {
-      setActiveTab("purchase");
-      if (purchaseNoParam) {
-        openModalForRecord(purchaseNoParam, "purchase");
-      }
-    } else if (tabParam === "sales" || orderNoParam) {
-      setActiveTab("sales");
-      if (orderNoParam) {
-        openModalForRecord(orderNoParam, "sales");
-      }
-    }
-  }, [searchParams]);
-
-  // Handle Tab Switch
-  const handleTabSwitch = (tab: "sales" | "purchase") => {
-    if (tab === activeTab) return;
-    setActiveTab(tab);
-    setHistorySearch("");
-    setQuickSearchInput("");
-    setCurrentPage(1);
-  };
-
-  // 2. Open Modal & Load Record
-  const openModalForRecord = async (prefillQuery: string = "", targetTab?: "sales" | "purchase") => {
-    const currentTab = targetTab || activeTab;
-    if (targetTab && targetTab !== activeTab) {
-      setActiveTab(targetTab);
-    }
-    setLoadedRecord(null);
-    setSelectedItems({});
-    setReturnQuantities({});
-    setModalReturnDate(new Date().toISOString().split("T")[0]);
-    setModalReturnNote("");
-    setModalSearchQuery(prefillQuery);
-    setIsModalOpen(true);
-
-    if (prefillQuery.trim()) {
-      await searchRecordForReturn(prefillQuery.trim(), currentTab);
-    }
-  };
+  }, [toast]);
 
   // Search invoice/purchase
-  const searchRecordForReturn = async (queryText: string, targetTab?: "sales" | "purchase") => {
+  const searchRecordForReturn = useCallback(async (queryText: string, targetTab?: "sales" | "purchase") => {
     const currentTab = targetTab || activeTab;
     const q = queryText.trim();
     if (!q) {
@@ -242,13 +188,75 @@ function ReturnsManagementContent() {
         setLoadedRecord(null);
         toast.error(data.message || (currentTab === "purchase" ? "Purchase record not found" : "Invoice not found"));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Search error:", err);
       toast.error("Network error while searching record");
     } finally {
       setModalSearching(false);
     }
-  };
+  }, [activeTab, toast]);
+
+  // 2. Open Modal & Load Record
+  const openModalForRecord = useCallback(async (prefillQuery: string = "", targetTab?: "sales" | "purchase") => {
+    const currentTab = targetTab || activeTab;
+    if (targetTab && targetTab !== activeTab) {
+      setActiveTab(targetTab);
+    }
+    setLoadedRecord(null);
+    setSelectedItems({});
+    setReturnQuantities({});
+    setModalReturnDate(new Date().toISOString().split("T")[0]);
+    setModalReturnNote("");
+    setModalSearchQuery(prefillQuery);
+    setIsModalOpen(true);
+
+    if (prefillQuery.trim()) {
+      await searchRecordForReturn(prefillQuery.trim(), currentTab);
+    }
+  }, [activeTab, searchRecordForReturn]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void fetchReturnList(activeTab);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, fetchReturnList]);
+
+  // Handle URL Query Params
+  useEffect(() => {
+    const tabParam = searchParams.get("tab");
+    const orderNoParam = searchParams.get("order_no");
+    const purchaseNoParam = searchParams.get("purchase_no");
+
+    if (tabParam === "purchase" || purchaseNoParam) {
+      let active = true;
+      void Promise.resolve().then(() => {
+        if (!active) return;
+        setActiveTab("purchase");
+        if (purchaseNoParam) {
+          void openModalForRecord(purchaseNoParam, "purchase");
+        }
+      });
+      return () => {
+        active = false;
+      };
+    } else if (tabParam === "sales" || orderNoParam) {
+      let active = true;
+      void Promise.resolve().then(() => {
+        if (!active) return;
+        setActiveTab("sales");
+        if (orderNoParam) {
+          void openModalForRecord(orderNoParam, "sales");
+        }
+      });
+      return () => {
+        active = false;
+      };
+    }
+  }, [searchParams, openModalForRecord]);
 
   // Quick search from inline card
   const handleQuickSearchSubmit = (e: React.FormEvent) => {
@@ -319,7 +327,7 @@ function ReturnsManagementContent() {
 
   // Submit Return Form
   const handleSubmitReturn = async () => {
-    if (!loadedRecord) return;
+    if (!loadedRecord || submitInFlightRef.current) return;
 
     const returnedProducts: {
       order_detail_id?: number;
@@ -354,9 +362,10 @@ function ReturnsManagementContent() {
       return;
     }
 
+    submitInFlightRef.current = true;
     setSubmittingReturn(true);
     try {
-      const payload: any = {
+      const payload: Record<string, unknown> = {
         type: activeTab,
         date: modalReturnDate,
         note: modalReturnNote,
@@ -386,10 +395,11 @@ function ReturnsManagementContent() {
       } else {
         toast.error(data.message || "Failed to process return");
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Submission error:", err);
-      toast.error(err?.message || "An error occurred while saving the return");
+      toast.error(getErrorMessage(err, "An error occurred while saving the return"));
     } finally {
+      submitInFlightRef.current = false;
       setSubmittingReturn(false);
     }
   };

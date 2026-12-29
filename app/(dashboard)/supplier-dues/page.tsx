@@ -1,22 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
+import { safeFetchJson } from "@/lib/client-fetch";
 import Link from "next/link";
 import {
   Wallet,
   Search,
-  Truck,
-  Building2,
-  Phone,
   CheckCircle,
   X,
   Loader2,
-  DollarSign,
-  ArrowRight,
-  Receipt,
 } from "lucide-react";
 import { formatBdCurrency } from "@/lib/utils";
-import { CustomSelect, Pagination, TableSkeleton , PageSkeleton } from "@/components/ui";
+import { CustomSelect, Pagination, PageSkeleton } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 
 interface Supplier {
@@ -47,6 +42,7 @@ export default function SupplierDuesPage() {
     transaction_id: "",
   });
   const [saving, setSaving] = useState(false);
+  const submitInFlightRef = useRef(false);
 
   const loadSuppliers = async () => {
     try {
@@ -65,7 +61,13 @@ export default function SupplierDuesPage() {
   };
 
   useEffect(() => {
-    loadSuppliers();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadSuppliers();
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleOpenPay = (s: Supplier) => {
@@ -81,11 +83,12 @@ export default function SupplierDuesPage() {
 
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSupplier || !paymentData.paid_amount) return;
+    if (!selectedSupplier || !paymentData.paid_amount || submitInFlightRef.current) return;
 
+    submitInFlightRef.current = true;
     try {
       setSaving(true);
-      const res = await fetch("/api/suppliers/due-collection", {
+      const res = await safeFetchJson("/api/suppliers/due-collection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -97,18 +100,16 @@ export default function SupplierDuesPage() {
         }),
       });
 
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.status === "success") {
+      if (res.ok && res.data?.status === "success") {
         setIsPayModalOpen(false);
         setSelectedSupplier(null);
         setCurrentPage(1);
         loadSuppliers();
       } else {
-        toast.error(data?.message || "পরিশোধ ব্যর্থ হয়েছে");
+        toast.error(res.errorMessage || res.data?.message || "পরিশোধ ব্যর্থ হয়েছে");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "সার্ভার যোগাযোগ ত্রুটি");
     } finally {
+      submitInFlightRef.current = false;
       setSaving(false);
     }
   };

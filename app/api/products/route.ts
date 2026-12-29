@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
+import { parseFiniteNonNegative, parsePositiveIntId, round2 } from "@/lib/financial-service";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
 // Helper: parse product_code safely into array of strings
-function parseCodes(raw: any): string[] {
+function parseCodes(raw: unknown): string[] {
   if (!raw) return [];
   if (Array.isArray(raw)) return raw.map(String);
   try {
@@ -20,6 +23,8 @@ function parseCodes(raw: any): string[] {
 // GET: Product List with eager loading & newest first (Rule 4.1)
 export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search")?.trim().toLowerCase();
     const categoryId = searchParams.get("category_id");
@@ -27,11 +32,23 @@ export async function GET(req: NextRequest) {
     const limitParam = searchParams.get("limit");
     const limit = limitParam && limitParam !== "all" && !isNaN(Number(limitParam)) ? Number(limitParam) : undefined;
 
-    const where: any = {
+    const where: Prisma.productsWhereInput = {
       status: { not: "deleted" },
     };
-    if (categoryId) where.category_id = BigInt(categoryId);
-    if (brandId) where.brand_id = BigInt(brandId);
+    if (categoryId !== null && categoryId !== "" && categoryId !== "all") {
+      const parsedCatId = parsePositiveIntId(categoryId);
+      if (!parsedCatId) {
+        return NextResponse.json({ status: "fail", message: "Invalid category_id" }, { status: 400 });
+      }
+      where.category_id = parsedCatId;
+    }
+    if (brandId !== null && brandId !== "" && brandId !== "all") {
+      const parsedBrandId = parsePositiveIntId(brandId);
+      if (!parsedBrandId) {
+        return NextResponse.json({ status: "fail", message: "Invalid brand_id" }, { status: 400 });
+      }
+      where.brand_id = parsedBrandId;
+    }
 
     const products = await prisma.products.findMany({
       where,
@@ -42,6 +59,9 @@ export async function GET(req: NextRequest) {
         brands: true,
         units: true,
         sub_categories: true,
+        feed_products: {
+          select: { bag_weight_kg: true },
+        },
       },
     });
 
@@ -50,7 +70,7 @@ export async function GET(req: NextRequest) {
       const primaryCode = codes.length > 0 ? codes[0] : "";
       const displayCodes = codes.join(", ");
 
-      let displayName = p.product_name;
+      const displayName = p.product_name;
 
       return {
         id: Number(p.id),
@@ -77,6 +97,7 @@ export async function GET(req: NextRequest) {
         category: p.categories?.category_name || "N/A",
         brand: p.brands?.name || "N/A",
         unit: p.units?.unit_name || "Pcs",
+        bag_weight_kg: p.feed_products?.bag_weight_kg ? Number(p.feed_products.bag_weight_kg) : null,
         created_at: p.created_at,
       };
     });
@@ -99,10 +120,10 @@ export async function GET(req: NextRequest) {
       status: "success",
       data: formatted,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Products GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load products" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load products") },
       { status: 500 }
     );
   }
@@ -111,9 +132,9 @@ export async function GET(req: NextRequest) {
 // POST: Create Product with multi-barcode
 export async function POST(req: NextRequest) {
   try {
-    const user = await getAuthUser(req);
-    const fallbackUser = await prisma.users.findFirst({ select: { id: true } });
-    const userId = user?.id || (fallbackUser ? Number(fallbackUser.id) : 7);
+    const authResult = await requireAuth(req, { requiredPermission: "stock" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
 
     const body = await req.json();
     const {
@@ -136,17 +157,54 @@ export async function POST(req: NextRequest) {
       status,
     } = body;
 
-    if (!product_name) {
+    if (typeof product_name !== "string" || !product_name.trim()) {
       return NextResponse.json(
         { status: "fail", message: "পণ্যের নাম আবশ্যক" },
         { status: 400 }
       );
     }
 
-    // Robust verification and fallback for brand_id and category_id
-    let finalBrandId = brand_id ? BigInt(brand_id) : null;
-    let finalCategoryId = category_id ? BigInt(category_id) : null;
-    let finalUnitId = unit_id ? BigInt(unit_id) : null;
+    const parsedCostPrice = parseFiniteNonNegative(cost_price, 0);
+    const parsedSellPrice = parseFiniteNonNegative(sell_price, 0);
+    const parsedQuantity = parseFiniteNonNegative(quantity, 0);
+    if (parsedCostPrice === null || parsedSellPrice === null || parsedQuantity === null) {
+      return NextResponse.json(
+        { status: "fail", message: "ক্রয় মূল্য, বিক্রয় মূল্য ও পরিমাণ অবশ্যই শূন্য বা ধনাত্মক সংখ্যা হতে হবে" },
+        { status: 400 }
+      );
+    }
+
+    let finalBrandId: bigint | null = null;
+    if (brand_id !== undefined && brand_id !== null && brand_id !== "") {
+      finalBrandId = parsePositiveIntId(brand_id);
+      if (!finalBrandId) {
+        return NextResponse.json({ status: "fail", message: "Invalid brand_id" }, { status: 400 });
+      }
+    }
+
+    let finalCategoryId: bigint | null = null;
+    if (category_id !== undefined && category_id !== null && category_id !== "") {
+      finalCategoryId = parsePositiveIntId(category_id);
+      if (!finalCategoryId) {
+        return NextResponse.json({ status: "fail", message: "Invalid category_id" }, { status: 400 });
+      }
+    }
+
+    let finalUnitId: bigint | null = null;
+    if (unit_id !== undefined && unit_id !== null && unit_id !== "") {
+      finalUnitId = parsePositiveIntId(unit_id);
+      if (!finalUnitId) {
+        return NextResponse.json({ status: "fail", message: "Invalid unit_id" }, { status: 400 });
+      }
+    }
+
+    let parsedSubCatId: bigint | null = null;
+    if (sub_category_id !== undefined && sub_category_id !== null && sub_category_id !== "") {
+      parsedSubCatId = parsePositiveIntId(sub_category_id);
+      if (!parsedSubCatId) {
+        return NextResponse.json({ status: "fail", message: "Invalid sub_category_id" }, { status: 400 });
+      }
+    }
 
     if (finalBrandId) {
       const bExists = await prisma.brands.findUnique({ where: { id: finalBrandId } });
@@ -203,10 +261,10 @@ export async function POST(req: NextRequest) {
     const newProduct = await prisma.products.create({
       data: {
         product_name: product_name.trim(),
-        product_code: finalCodes as any, // stored as json array
-        cost_price: String(cost_price || "0"),
-        sell_price: String(sell_price || "0"),
-        quantity: String(quantity || "0"),
+        product_code: finalCodes as Prisma.InputJsonValue, // stored as json array
+        cost_price: String(round2(parsedCostPrice)),
+        sell_price: String(round2(parsedSellPrice)),
+        quantity: String(Math.round((parsedQuantity + Number.EPSILON) * 1000) / 1000),
         tile_size: tile_size ? String(tile_size).trim() : null,
         sqft_per_box: sqft_per_box ? String(sqft_per_box).trim() : null,
         pcs_per_box: pcs_per_box ? String(pcs_per_box).trim() : null,
@@ -215,7 +273,7 @@ export async function POST(req: NextRequest) {
         door_side: door_side ? String(door_side).trim() : null,
         brand_id: finalBrandId,
         category_id: finalCategoryId,
-        sub_category_id: sub_category_id ? BigInt(sub_category_id) : null,
+        sub_category_id: parsedSubCatId,
         unit_id: finalUnitId,
         img_url: img_url || null,
         status: status || "active",
@@ -248,10 +306,10 @@ export async function POST(req: NextRequest) {
       },
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Product Create Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to create product" },
+      { status: "fail", message: getErrorMessage(error, "Failed to create product") },
       { status: 500 }
     );
   }

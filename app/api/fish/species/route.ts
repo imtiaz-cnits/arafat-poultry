@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
 import { requireAuth } from "@/lib/auth";
+import { parseFinitePositive } from "@/lib/financial-service";
 import { recordActivity } from "@/lib/audit-service";
 
 export const dynamic = "force-dynamic";
@@ -26,10 +28,10 @@ export async function GET(req: NextRequest) {
         default_culture_days: s.default_culture_days,
       })),
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Fish Species GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load fish species" },
+      { status: "fail", message: error instanceof Error ? error.message : "Failed to load fish species" },
       { status: 500 }
     );
   }
@@ -53,40 +55,34 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Check if species already exists
-    const existing = await prisma.fish_species.findFirst({
-      where: { species_name: trimmedName },
-    });
-
-    if (existing) {
-      return NextResponse.json({
-        status: "success",
-        message: "এই প্রজাতির মাছ ইতিমধ্যে তালিকায় রয়েছে",
-        data: {
-          id: Number(existing.id),
-          species_name: existing.species_name,
-          name_bn: existing.species_name,
-          scientific_name: existing.scientific_name,
-          default_culture_days: existing.default_culture_days,
-        },
-      });
+    const cultureDays =
+      default_culture_days !== undefined && default_culture_days !== null && default_culture_days !== ""
+        ? parseFinitePositive(default_culture_days)
+        : 180;
+    if (cultureDays === null || !Number.isInteger(cultureDays) || cultureDays <= 0) {
+      return NextResponse.json(
+        { status: "fail", message: "চাষের সময়কাল অবশ্যই ০-এর বেশি পূর্ণ সংখ্যা (দিন) হতে হবে" },
+        { status: 400 }
+      );
     }
 
     const created = await prisma.fish_species.create({
       data: {
         species_name: trimmedName,
         scientific_name: scientific_name ? String(scientific_name).trim() : null,
-        default_culture_days: Number(default_culture_days) || 180,
+        default_culture_days: cultureDays,
       },
     });
 
-    await recordActivity({
-      userId: authResult.user.id,
-      action: "CREATE",
-      module: "FISH",
-      description: `New fish species added: ${trimmedName}`,
-      req,
-    });
+    try {
+      await recordActivity({
+        userId: authResult.user.id,
+        action: "CREATE",
+        module: "FISH",
+        description: `New fish species added: ${trimmedName}`,
+        req,
+      });
+    } catch {}
 
     return NextResponse.json({
       status: "success",
@@ -99,10 +95,16 @@ export async function POST(req: NextRequest) {
         default_culture_days: created.default_culture_days,
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      return NextResponse.json(
+        { status: "fail", message: "এই প্রজাতির মাছ ইতিমধ্যে তালিকায় রয়েছে" },
+        { status: 409 }
+      );
+    }
     console.error("Fish Species POST Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "মাছের প্রজাতি যুক্ত করতে ব্যর্থ হয়েছে" },
+      { status: "fail", message: error instanceof Error ? error.message : "মাছের প্রজাতি যুক্ত করতে ব্যর্থ হয়েছে" },
       { status: 500 }
     );
   }

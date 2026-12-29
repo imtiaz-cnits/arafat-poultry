@@ -19,8 +19,8 @@ export interface LogAuditParams {
   action: AuditAction;
   entityType: string; // e.g. "Products", "POS / Sales", "Customers", "Auth & Sessions"
   entityId?: string | number | bigint | null;
-  oldValues?: any;
-  newValues?: any;
+  oldValues?: unknown;
+  newValues?: unknown;
   ipAddress?: string | null;
   userAgent?: string | null;
 }
@@ -67,7 +67,7 @@ export interface RecordActivityOptions {
   module: string; // e.g. "Auth & Sessions", "Products", "POS / Sales", "Customers", "Users & Roles", "Purchases", "Expenses", "Medications"
   entityId?: string | number | bigint | null;
   description: string;
-  details?: Record<string, any>;
+  details?: Record<string, unknown>;
   ipAddress?: string | null;
   userAgent?: string | null;
   tx?: Prisma.TransactionClient;

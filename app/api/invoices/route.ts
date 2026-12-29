@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
+import { getErrorMessage } from "@/lib/error-utils";
 import { requireAuth } from "@/lib/auth";
+import { parsePositiveIntId } from "@/lib/financial-service";
 import { isProtectedSuperAdmin } from "@/lib/roles";
 
 export const dynamic = "force-dynamic";
@@ -8,19 +11,30 @@ export const dynamic = "force-dynamic";
 // GET: All Invoices (Newest First, Rule 4.1) + Super Admin Deleted Invoices Archive (?deleted=true)
 export async function GET(req: NextRequest) {
   try {
+    const baseAuth = await requireAuth(req, { requiredPermission: "memo" });
+    if (baseAuth.errorResponse) return baseAuth.errorResponse;
+
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search")?.trim().toLowerCase();
     const customerId = searchParams.get("customer_id");
-    const status = searchParams.get("status"); // 'Paid', 'Due', 'Partial'
+    const status = searchParams.get("status")?.trim(); // 'Paid', 'Due', 'Partial'
     const showDeleted = searchParams.get("deleted") === "true";
     const limitParam = searchParams.get("limit");
-    const limit = limitParam && limitParam !== "all" && !isNaN(Number(limitParam)) ? Number(limitParam) : undefined;
+    let limit: number | undefined;
+    if (limitParam && limitParam !== "all") {
+      const parsedLimit = Number(limitParam);
+      if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
+        return NextResponse.json(
+          { status: "fail", message: "Invalid limit parameter" },
+          { status: 400 }
+        );
+      }
+      limit = Math.min(parsedLimit, 1000);
+    }
 
     // Super Admin ONLY: Deleted Invoices Archive
     if (showDeleted) {
-      const authResult = await requireAuth(req);
-      if (authResult.errorResponse) return authResult.errorResponse;
-      if (!isProtectedSuperAdmin(authResult.user)) {
+      if (!isProtectedSuperAdmin(baseAuth.user)) {
         return NextResponse.json(
           { status: "fail", message: "শুধুমাত্র সুপার অ্যাডমিন ডিলিটেড ইনভয়েস দেখতে পারবেন!" },
           { status: 403 }
@@ -54,7 +68,7 @@ export async function GET(req: NextRequest) {
 
       if (search) {
         deletedInvoices = deletedInvoices.filter(
-          (inv: any) =>
+          (inv: Record<string, unknown>) =>
             String(inv.order_no || "").toLowerCase().includes(search) ||
             String(inv.customer_name || "").toLowerCase().includes(search) ||
             String(inv.customer_mobile || "").includes(search) ||
@@ -68,12 +82,29 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const where: any = {};
-    if (customerId) where.customer_id = BigInt(customerId);
+    const where: Prisma.ordersWhereInput = {};
+    if (customerId !== null && customerId !== "") {
+      const parsedCustId = parsePositiveIntId(customerId);
+      if (!parsedCustId) {
+        return NextResponse.json(
+          { status: "fail", message: "Invalid customer_id parameter" },
+          { status: 400 }
+        );
+      }
+      where.customer_id = parsedCustId;
+    }
+
+    if (search) {
+      where.OR = [
+        { order_no: { contains: search } },
+        { customers: { customer_name: { contains: search } } },
+        { customers: { mobile: { contains: search } } },
+      ];
+    }
 
     const orders = await prisma.orders.findMany({
       where,
-      ...(limit ? { take: limit } : {}),
+      ...(!status && !search && limit ? { take: limit } : {}),
       orderBy: { id: "desc" },
       include: {
         customers: {
@@ -147,15 +178,19 @@ export async function GET(req: NextRequest) {
         0
       );
 
-      const hasPendingTiles = false;
-      const hasTiles = false;
+      const hasPendingTiles = o.order_details.some(
+        (d) => d.stock_lifecycle_state === "PENDING_CHALLAN"
+      );
+      const hasTiles =
+        hasPendingTiles ||
+        o.order_details.some((d) => d.stock_lifecycle_state === "DEDUCTED_AT_CHALLAN");
 
       return {
         id: Number(o.id),
         order_no: o.order_no || `ORD-${o.id}`,
         invoice_date: o.invoice_date ? o.invoice_date.toISOString().split("T")[0] : null,
         created_at: o.created_at,
-        customer_id: Number(o.customer_id),
+        customer_id: o.customer_id ? Number(o.customer_id) : 0,
         customer_name: o.customers?.customer_name || "Walk-in Customer",
         customer_mobile: o.customers?.mobile || "",
         customer_address: o.customers?.address_details || "",
@@ -222,14 +257,18 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    if (limit && formatted.length > limit) {
+      formatted = formatted.slice(0, limit);
+    }
+
     return NextResponse.json({
       status: "success",
       data: formatted,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Invoices GET Error:", error);
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load invoices" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load invoices") },
       { status: 500 }
     );
   }

@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { safeFetchJson } from "@/lib/client-fetch";
 import {
   PackageX,
   AlertTriangle,
@@ -8,22 +10,18 @@ import {
   TrendingUp,
   Search,
   Printer,
-  Download,
   Loader2,
   Plus,
   Flame,
-  Layers,
-  ArrowRight,
 } from "lucide-react";
 import Link from "next/link";
-import { exportReportToPdf } from "@/lib/pdf-export";
 import { formatBdCurrency } from "@/lib/utils";
 import { Pagination , PageSkeleton } from "@/components/ui";
 
 interface ProductItem {
   id: number;
   product_name: string;
-  product_code: string | null;
+  product_code: unknown;
   category: string;
   brand: string;
   unit: string;
@@ -31,6 +29,28 @@ interface ProductItem {
   product_cost: number;
   price: number;
   status: "out_of_stock" | "low_stock" | "healthy";
+}
+
+function formatProductCodeDisplay(rawCode: unknown): string {
+  if (rawCode === null || rawCode === undefined) return "";
+  if (Array.isArray(rawCode)) {
+    return rawCode
+      .map((item) => String(item ?? "").trim())
+      .filter(Boolean)
+      .join(", ");
+  }
+  if (typeof rawCode === "string") return rawCode.trim();
+  if (typeof rawCode === "object") {
+    try {
+      return Object.values(rawCode as Record<string, unknown>)
+        .map((val) => String(val ?? "").trim())
+        .filter(Boolean)
+        .join(", ");
+    } catch {
+      return "";
+    }
+  }
+  return String(rawCode);
 }
 
 interface FastMover {
@@ -50,59 +70,52 @@ interface Summary {
 }
 
 export default function StockOutReportPage() {
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
-
-  async function handleDownloadPdf() {
-    setDownloadingPdf(true);
-    try {
-      await exportReportToPdf(".print-only", {
-        filename: "stock-out-inventory-report-" + new Date().toISOString().slice(0, 10),
-      });
-    } catch (err) {
-      console.error("PDF download failed:", err);
-    } finally {
-      setDownloadingPdf(false);
-    }
-  }
-
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [fastMovers, setFastMovers] = useState<FastMover[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
 
   // Filters
   const [activeTab, setActiveTab] = useState<"critical" | "out_of_stock" | "low_stock" | "all">("critical");
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
-  const loadData = async () => {
+  const loadData = useCallback(async (signal?: AbortSignal) => {
     try {
       setLoading(true);
-      const url = `/api/reports/stock-out?filter=${activeTab}&search=${encodeURIComponent(search)}`;
-      const res = await fetch(url);
-      const data = await res.json();
-      if (data.status === "success") {
-        setProducts(data.data);
-        setFastMovers(data.fast_movers);
-        setSummary(data.summary);
+      const url = `/api/reports/stock-out?filter=${activeTab}&search=${encodeURIComponent(debouncedSearch)}`;
+      const res = await safeFetchJson(url, { signal });
+      if (res.aborted) return;
+      if (res.ok && res.data?.status === "success") {
+        setProducts(res.data.data);
+        setFastMovers(res.data.fast_movers);
+        setSummary(res.data.summary);
       }
-    } catch (err) {
-      console.error(err);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+        setInitialLoaded(true);
+      }
     }
-  };
+  }, [activeTab, debouncedSearch]);
 
   useEffect(() => {
-    setCurrentPage(1);
-    loadData();
-  }, [activeTab, search]);
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (controller.signal.aborted) return;
+      setCurrentPage(1);
+      void loadData(controller.signal);
+    });
+    return () => controller.abort();
+  }, [loadData]);
 
   const startIndex = (currentPage - 1) * pageSize;
   const displayedProducts = products.slice(startIndex, startIndex + pageSize);
 
-  if (loading && products.length === 0) {
+  if (loading && !initialLoaded) {
 
     return <PageSkeleton />;
 
@@ -378,9 +391,9 @@ export default function StockOutReportPage() {
                   </td>
                   <td className="font-bold text-slate-800 dark:text-slate-100 p-[10px]">
                     <div>{p.product_name}</div>
-                    {p.product_code && (
+                    {formatProductCodeDisplay(p.product_code) && (
                       <div className="text-[10px] text-slate-400 font-mono">
-                        Code: {p.product_code}
+                        Code: {formatProductCodeDisplay(p.product_code)}
                       </div>
                     )}
                   </td>

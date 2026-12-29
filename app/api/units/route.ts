@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getAuthUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
     const units = await prisma.units.findMany({
       orderBy: { id: "desc" },
     });
@@ -21,9 +24,9 @@ export async function GET() {
       status: "success",
       data: serialized,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to load units" },
+      { status: "fail", message: getErrorMessage(error, "Failed to load units") },
       { status: 500 }
     );
   }
@@ -31,8 +34,9 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const user = await getAuthUser(req);
-    const userId = user?.id || 1;
+    const authResult = await requireAuth(req, { requiredPermission: "stock" });
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const userId = Number(authResult.user.id);
 
     const body = await req.json();
     const { unit_name, status } = body;
@@ -73,9 +77,9 @@ export async function POST(req: NextRequest) {
       },
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to create unit" },
+      { status: "fail", message: getErrorMessage(error, "Failed to create unit") },
       { status: 500 }
     );
   }

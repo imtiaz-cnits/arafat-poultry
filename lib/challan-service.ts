@@ -1,4 +1,8 @@
 import prisma from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
+
+type DbClient = Prisma.TransactionClient | typeof prisma;
+export type ProductWithCategory = Prisma.productsGetPayload<{ include: { categories: true } }>;
 
 /**
  * Returns current date at midnight UTC representing Bangladesh Business Date (Asia/Dhaka)
@@ -38,17 +42,18 @@ export function generateChallanNumber(): string {
  * Legacy helper retained for API compatibility.
  * Arafat Poultry & Fisheries is strictly Poultry & Fisheries (no tiles workflow).
  */
-export function isTilesCategoryName(_categoryName?: string | null): boolean {
+export function isTilesCategoryName(...args: unknown[]): boolean {
+  void args;
   return false;
 }
 
 /**
- * Returns a Map of productId -> { isTiles: boolean, categoryName: string, product: any }
+ * Returns a Map of productId -> { isTiles: boolean, categoryName: string, product }
  */
 export async function getProductCategoryMap(
   productIds: (bigint | number)[],
-  tx: any = prisma
-): Promise<Map<string, { isTiles: boolean; categoryName: string; product: any }>> {
+  tx: DbClient = prisma
+): Promise<Map<string, { isTiles: boolean; categoryName: string; product: ProductWithCategory }>> {
   const uniqueIds = Array.from(new Set(productIds.map((id) => BigInt(id))));
   if (uniqueIds.length === 0) return new Map();
 
@@ -57,7 +62,7 @@ export async function getProductCategoryMap(
     include: { categories: true },
   });
 
-  const map = new Map<string, { isTiles: boolean; categoryName: string; product: any }>();
+  const map = new Map<string, { isTiles: boolean; categoryName: string; product: ProductWithCategory }>();
   for (const p of prods) {
     const catName = p.categories?.category_name || "";
     map.set(p.id.toString(), {
@@ -76,7 +81,7 @@ export async function getProductCategoryMap(
  */
 export async function lockProductsAscending(
   productIds: (bigint | number)[],
-  tx: any
+  tx: DbClient
 ): Promise<void> {
   const sortedIds = Array.from(new Set(productIds.map((id) => BigInt(id)))).sort((a, b) =>
     a < b ? -1 : a > b ? 1 : 0
@@ -94,15 +99,16 @@ export async function lockProductsAscending(
  */
 export async function getAvailableStockWithPendingReservations(
   productId: bigint | number,
-  tx: any
+  tx: DbClient
 ): Promise<{ physicalStock: number; reservedStock: number; availableStock: number }> {
   const pid = BigInt(productId);
 
   // Fetch product physical stock
-  const [prod]: any = await tx.$queryRawUnsafe(
+  const prods = await tx.$queryRawUnsafe<Array<{ id: bigint; quantity: string | null }>>(
     "SELECT id, quantity FROM products WHERE id = ?",
     pid
   );
+  const prod = prods[0];
   if (!prod) {
     throw new Error(`Product ID ${pid} does not exist`);
   }
@@ -110,13 +116,13 @@ export async function getAvailableStockWithPendingReservations(
   const physicalStock = parseFloat(prod.quantity || "0");
 
   // Sum pending reservations across unfulfilled Tiles order details
-  const pendingRows: any = await tx.$queryRawUnsafe(
+  const pendingRows = await tx.$queryRawUnsafe<Array<{ quantity: string | null }>>(
     "SELECT quantity FROM order_details WHERE product_id = ? AND stock_lifecycle_state = 'PENDING_CHALLAN'",
     pid
   );
 
-  const reservedStock = (pendingRows as any[]).reduce(
-    (acc: number, row: any) => acc + parseFloat(row.quantity || "0"),
+  const reservedStock = pendingRows.reduce(
+    (acc: number, row) => acc + parseFloat(row.quantity || "0"),
     0
   );
 

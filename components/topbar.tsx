@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import { useRouter, usePathname } from "next/navigation";
+import { useState, useEffect } from "react";
+import { usePathname } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import {
@@ -10,14 +10,12 @@ import {
   Sun,
   Maximize,
   Minimize,
-  Bell,
   LogOut,
   User as UserIcon,
   ShoppingCart,
   ChevronDown,
   Calendar,
-  Clock,
-  } from "lucide-react";
+} from "lucide-react";
 import { getInitialTheme, applyTheme } from "@/lib/theme";
 import { NotificationDropdown } from "@/components/notification-dropdown";
 
@@ -26,7 +24,6 @@ interface TopbarProps {
 }
 
 export function Topbar({ onToggleSidebar }: TopbarProps) {
-  const router = useRouter();
   const [isDark, setIsDark] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [userDropdown, setUserDropdown] = useState(false);
@@ -38,9 +35,6 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
   const [currentDateTime, setCurrentDateTime] = useState("");
 
   useEffect(() => {
-    // Load saved dark mode state
-    setIsDark(getInitialTheme());
-
     const handleThemeChange = (e: Event) => {
       const custom = e as CustomEvent<{ isDark: boolean }>;
       if (custom.detail !== undefined) {
@@ -67,34 +61,6 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
         // ignore
       }
     };
-
-    loadUserData();
-
-    // Fetch fresh profile from API to ensure avatar and details are up-to-date
-    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
-    fetch("/api/users/profile", {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        if (data?.status === "success" && data.data) {
-          if (data.data.name) setUserName(data.data.name);
-          if (data.data.role) setUserRole(data.data.role);
-          if (data.data.img_url) {
-            setUserAvatar(data.data.img_url);
-          } else {
-            setUserAvatar(null);
-          }
-          try {
-            const cur = JSON.parse(localStorage.getItem("user") || "{}");
-            localStorage.setItem("user", JSON.stringify({ ...cur, ...data.data }));
-          } catch {}
-        }
-      })
-      .catch(() => {});
-
-    window.addEventListener("user-updated", loadUserData);
-    window.addEventListener("storage", loadUserData);
 
     // Live clock ticker
     const updateClock = () => {
@@ -124,12 +90,45 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
       setCurrentDateTime(`${day} ${month}, ${year} • ${hourStr}:${minutes} ${ampm}`);
     };
 
-    updateClock();
+    // Defer initial client hydration sync to microtask so mount doesn't trigger cascading sync render
+    let active = true;
+    Promise.resolve().then(() => {
+      if (!active) return;
+      setIsDark(getInitialTheme());
+      loadUserData();
+      updateClock();
+    });
+
+    // Fetch fresh profile from API to ensure avatar and details are up-to-date
+    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+    fetch("/api/users/profile", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.status === "success" && data.data) {
+          if (data.data.name) setUserName(data.data.name);
+          if (data.data.role) setUserRole(data.data.role);
+          if (data.data.img_url) {
+            setUserAvatar(data.data.img_url);
+          } else {
+            setUserAvatar(null);
+          }
+          try {
+            const cur = JSON.parse(localStorage.getItem("user") || "{}");
+            localStorage.setItem("user", JSON.stringify({ ...cur, ...data.data }));
+          } catch {}
+        }
+      })
+      .catch(() => {});
+
+    window.addEventListener("user-updated", loadUserData);
+    window.addEventListener("storage", loadUserData);
+
     const interval = setInterval(updateClock, 10000);
 
-    
-
     return () => {
+      active = false;
       window.removeEventListener("theme-change", handleThemeChange);
       window.removeEventListener("user-updated", loadUserData);
       window.removeEventListener("storage", loadUserData);

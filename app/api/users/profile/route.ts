@@ -1,17 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { getAuthUser, hashPassword, verifyPassword } from "@/lib/auth";
+import { requireAuth, hashPassword, verifyPassword } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
+import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
 
 // GET: Authenticated User Profile
 export async function GET(req: NextRequest) {
   try {
-    const authUser = await getAuthUser(req);
-    if (!authUser) {
-      return NextResponse.json({ status: "fail", message: "Unauthorized" }, { status: 401 });
-    }
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const authUser = authResult.user;
 
     const user = await prisma.users.findUnique({
       where: { id: BigInt(authUser.id) },
@@ -38,9 +39,9 @@ export async function GET(req: NextRequest) {
         id: Number(user.id),
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to fetch profile" },
+      { status: "fail", message: getErrorMessage(error, "Failed to fetch profile") },
       { status: 500 }
     );
   }
@@ -49,10 +50,9 @@ export async function GET(req: NextRequest) {
 // PUT: Update Profile and Password
 export async function PUT(req: NextRequest) {
   try {
-    const authUser = await getAuthUser(req);
-    if (!authUser) {
-      return NextResponse.json({ status: "fail", message: "Unauthorized" }, { status: 401 });
-    }
+    const authResult = await requireAuth(req);
+    if (authResult.errorResponse) return authResult.errorResponse;
+    const authUser = authResult.user;
 
     const body = await req.json();
     const { name, mobile, img_url, current_password, new_password } = body;
@@ -65,7 +65,7 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ status: "fail", message: "User not found" }, { status: 404 });
     }
 
-    const updateData: any = {};
+    const updateData: Prisma.usersUpdateInput = {};
 
     if (name && name.trim()) {
       updateData.name = name.trim();
@@ -141,9 +141,9 @@ export async function PUT(req: NextRequest) {
         id: Number(updated.id),
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { status: "fail", message: error?.message || "Failed to update profile" },
+      { status: "fail", message: getErrorMessage(error, "Failed to update profile") },
       { status: 500 }
     );
   }

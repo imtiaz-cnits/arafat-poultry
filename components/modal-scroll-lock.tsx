@@ -8,7 +8,6 @@ export function ModalScrollLock() {
 
   useEffect(() => {
     let isLocked = false;
-    let savedScrollY = 0;
 
     const checkModalState = () => {
       const fixedOverlays = document.querySelectorAll<HTMLElement>("div.fixed.inset-0");
@@ -32,7 +31,6 @@ export function ModalScrollLock() {
       }
 
       if (hasOpenModal && !isLocked) {
-        savedScrollY = window.scrollY;
         const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
         
         document.documentElement.style.overflow = "hidden";

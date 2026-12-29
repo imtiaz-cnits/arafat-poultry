@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import { requireAuth } from "@/lib/auth";
+import { isValidSystemRole } from "@/lib/roles";
 import { isProtectedSuperAdmin, isSuperAdminRole, SUPER_ADMIN_EMAIL } from "@/lib/roles";
 import { recordActivity } from "@/lib/audit-service";
 
@@ -38,6 +39,14 @@ export async function PUT(
       );
     }
 
+    const normalizedRole = role !== undefined ? String(role).trim().toLowerCase() : undefined;
+    if (!isSuperTarget && normalizedRole !== undefined && !isValidSystemRole(normalizedRole)) {
+      return NextResponse.json(
+        { status: "fail", message: `Invalid role "${normalizedRole}". Allowed roles: admin, manager, staff.` },
+        { status: 400 }
+      );
+    }
+
     const dataToUpdate: Record<string, unknown> = {
       name: name !== undefined ? name.trim() : undefined,
       mobile: mobile !== undefined ? mobile.trim() : undefined,
@@ -48,7 +57,7 @@ export async function PUT(
             ? email.trim()
             : null
           : undefined,
-      role: isSuperTarget ? "super_admin" : role !== undefined ? role : undefined,
+      role: isSuperTarget ? "super_admin" : normalizedRole,
       status: isSuperTarget ? "approved" : status !== undefined ? status : undefined,
     };
 
