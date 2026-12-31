@@ -22,6 +22,8 @@ import {
   UserCheck,
   Check,
   Camera,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { useToast } from "@/components/ui/toast";
 import { Pagination, DeleteConfirmModal, CustomSelect , PageSkeleton } from "@/components/ui";
@@ -30,6 +32,8 @@ import {
   SIDEBAR_MODULES,
   DEFAULT_PERMISSIONS,
   ROLE_PRESETS,
+  ALL_PERMISSION_KEYS,
+  normalizePermissions,
   isProtectedSuperAdmin,
   SUPER_ADMIN_EMAIL,
   type SystemRole,
@@ -45,6 +49,7 @@ interface UserItem {
   created_at: string;
   img_url?: string | null;
   permissions?: Record<string, boolean> | null;
+  saved_password?: string | null;
 }
 
 export default function UsersPage() {
@@ -59,6 +64,7 @@ export default function UsersPage() {
   const [submitting, setSubmitting] = useState(false);
   const submitInFlightRef = useRef(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const router = useRouter();
   const [currentUserRole, setCurrentUserRole] = useState<string>("");
@@ -143,6 +149,7 @@ export default function UsersPage() {
       permissions: { ...ROLE_PRESETS.staff },
     });
     setSelectedUser(null);
+    setShowPassword(false);
     setError("");
   };
 
@@ -164,14 +171,17 @@ export default function UsersPage() {
 
     const presetKey: SystemRole = cleanRole === "super_admin" ? "admin" : cleanRole;
     const basePermissions = ROLE_PRESETS[presetKey] || DEFAULT_PERMISSIONS;
-    const merged = { ...basePermissions, ...(user.permissions || {}) };
+    const merged = user.permissions
+      ? normalizePermissions(user.permissions, { allowUsersManagement: isSuperTarget })
+      : normalizePermissions(basePermissions, { allowUsersManagement: isSuperTarget });
 
     setSelectedUser(user);
+    setShowPassword(false);
     setFormData({
       name: user.name,
       email: isSuperTarget ? SUPER_ADMIN_EMAIL : user.email || "",
       mobile: user.mobile,
-      password: "",
+      password: user.saved_password || "",
       role: cleanRole,
       status: isSuperTarget ? "approved" : user.status || "approved",
       img_url: user.img_url || "",
@@ -192,6 +202,7 @@ export default function UsersPage() {
 
   const togglePermission = (key: string) => {
     setFormData((prev) => {
+      const isSuperTarget = prev.role === "super_admin";
       const nextVal = !prev.permissions[key];
       const updated = { ...prev.permissions, [key]: nextVal };
 
@@ -199,7 +210,11 @@ export default function UsersPage() {
       const mod = SIDEBAR_MODULES.find((m) => m.key === key);
       if (mod?.submenus) {
         mod.submenus.forEach((sub) => {
-          updated[sub.key] = nextVal;
+          if (sub.key === "settings_users" && !isSuperTarget) {
+            updated[sub.key] = false;
+          } else {
+            updated[sub.key] = nextVal;
+          }
         });
       }
 
@@ -212,16 +227,18 @@ export default function UsersPage() {
 
   const toggleSubmenu = (parentKey: string, subKey: string) => {
     setFormData((prev) => {
+      const isSuperTarget = prev.role === "super_admin";
+      if (subKey === "settings_users" && !isSuperTarget) {
+        return prev;
+      }
       const nextVal = !prev.permissions[subKey];
       const updated = { ...prev.permissions, [subKey]: nextVal };
 
-      // If at least one submenu is enabled, ensure parent is enabled
+      // Sync parent with submenus: enabled if any submenu is enabled, disabled if none are enabled
       const mod = SIDEBAR_MODULES.find((m) => m.key === parentKey);
       if (mod?.submenus) {
         const anySubActive = mod.submenus.some((s) => (s.key === subKey ? nextVal : updated[s.key]));
-        if (anySubActive) {
-          updated[parentKey] = true;
-        }
+        updated[parentKey] = anySubActive;
       }
 
       return {
@@ -321,13 +338,30 @@ export default function UsersPage() {
     try {
       const url = selectedUser ? `/api/users/${selectedUser.id}` : "/api/users";
       const method = selectedUser ? "PUT" : "POST";
-      const payload: Omit<typeof formData, "password"> & { password?: string } = { ...formData };
+      const isSuperTarget = Boolean(selectedUser && isProtectedSuperAdmin(selectedUser));
+      const cleanPerms = normalizePermissions(formData.permissions, {
+        allowUsersManagement: isSuperTarget,
+      });
+      const payload: Omit<typeof formData, "password"> & { password?: string } = {
+        ...formData,
+        permissions: cleanPerms,
+      };
       if (selectedUser && currentUserRole !== "super_admin") {
         delete payload.password;
+      } else if (
+        selectedUser &&
+        selectedUser.saved_password &&
+        payload.password === selectedUser.saved_password
+      ) {
+        delete payload.password;
       }
+      const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
       const res = await fetch(url, {
         method,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify(payload),
       });
 
@@ -579,10 +613,10 @@ export default function UsersPage() {
                           ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 border-indigo-300"
                           : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border-emerald-300";
 
-                  const activePermCount = user.permissions
-                    ? Object.values(user.permissions).filter(Boolean).length
-                    : r === "admin" || r === "super_admin"
-                      ? Object.keys(DEFAULT_PERMISSIONS).length
+                  const activePermCount = isSuperUser
+                    ? ALL_PERMISSION_KEYS.length
+                    : user.permissions
+                      ? ALL_PERMISSION_KEYS.filter((k) => user.permissions?.[k] === true).length
                       : 0;
 
                   return (
@@ -752,7 +786,7 @@ export default function UsersPage() {
             </div>
 
             {/* Modal Form */}
-            <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+            <form onSubmit={handleSubmit} autoComplete="off" className="flex flex-col flex-1 min-h-0 overflow-hidden">
             <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
               {error && (
                 <div className="p-3 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-semibold">
@@ -796,6 +830,8 @@ export default function UsersPage() {
                   </label>
                   <input
                     type="email"
+                    name="user_account_email"
+                    autoComplete="off"
                     disabled={Boolean(selectedUser && selectedUser.email === SUPER_ADMIN_EMAIL)}
                     value={formData.email}
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -804,7 +840,7 @@ export default function UsersPage() {
                   />
                 </div>
 
-                {(!selectedUser || currentUserRole === "super_admin") ? (
+                {(!selectedUser || currentUserRole === "super_admin" || isDevCurrent) ? (
                   <div className="space-y-1">
                     <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
                       পাসওয়ার্ড{" "}
@@ -814,14 +850,36 @@ export default function UsersPage() {
                         <span className="text-red-500">*</span>
                       )}
                     </label>
-                    <input
-                      type="password"
-                      required={!selectedUser}
-                      value={formData.password}
-                      onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                      placeholder="কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড"
-                      className="w-full h-[42px] px-3 text-xs bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] rounded-xl text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showPassword ? "text" : "password"}
+                        name="user_account_password"
+                        autoComplete="new-password"
+                        required={!selectedUser}
+                        value={formData.password}
+                        onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                        placeholder="কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড"
+                        className="w-full h-[42px] pl-3 pr-10 text-xs bg-slate-50 dark:bg-[#1e293b] border border-[#cbd5e1] dark:border-[#334155] rounded-xl text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? "পাসওয়ার্ড লুকান" : "পাসওয়ার্ড দেখুন"}
+                        title={showPassword ? "পাসওয়ার্ড লুকান" : "পাসওয়ার্ড দেখুন"}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 hover:text-emerald-700 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-emerald-400 dark:hover:bg-slate-700/70 transition-colors cursor-pointer"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                    {selectedUser && !selectedUser.saved_password && (
+                      <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5">
+                        পূর্বের পাসওয়ার্ড এনক্রিপ্টেড থাকায় দেখানো যাচ্ছে না; নতুন পাসওয়ার্ড সেট করলে এরপর থেকে এখানে দেখা যাবে।
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-1">
@@ -938,10 +996,13 @@ export default function UsersPage() {
                     <button
                       type="button"
                       onClick={() => {
+                        const isSuperTarget = formData.role === "super_admin";
                         const allOn: Record<string, boolean> = {};
                         SIDEBAR_MODULES.forEach((m) => {
                           allOn[m.key] = true;
-                          m.submenus?.forEach((s) => (allOn[s.key] = true));
+                          m.submenus?.forEach((s) => {
+                            allOn[s.key] = s.key === "settings_users" && !isSuperTarget ? false : true;
+                          });
                         });
                         setFormData((p) => ({ ...p, permissions: allOn }));
                       }}

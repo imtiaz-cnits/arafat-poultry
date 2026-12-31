@@ -141,11 +141,8 @@ export const ROLE_PRESETS: Record<SystemRole, Record<string, boolean>> = {
     suppliers: true,
     customers: true,
     memo: true,
-    stock: true,
     stock_eggs: true,
-    stock_fish: true,
     stock_feed: true,
-    stock_chicken: true,
     feed_egg_exchange: true,
     medications: true,
     expenses: true,
@@ -167,11 +164,8 @@ export const ROLE_PRESETS: Record<SystemRole, Record<string, boolean>> = {
     suppliers: true,
     customers: true,
     memo: true,
-    stock: true,
     stock_eggs: true,
-    stock_fish: true,
     stock_feed: true,
-    stock_chicken: true,
     feed_egg_exchange: true,
     medications: true,
     expenses: true,
@@ -193,11 +187,8 @@ export const ROLE_PRESETS: Record<SystemRole, Record<string, boolean>> = {
     suppliers: false,
     customers: true,
     memo: true,
-    stock: true,
     stock_eggs: true,
-    stock_fish: true,
     stock_feed: true,
-    stock_chicken: true,
     feed_egg_exchange: false,
     medications: true,
     expenses: true,
@@ -207,7 +198,176 @@ export const ROLE_PRESETS: Record<SystemRole, Record<string, boolean>> = {
     reports_ledger: false,
     settings: false,
     settings_users: false,
-    settings_profile: true,
+    settings_profile: false,
     settings_logs: false,
   },
 };
+
+export const ALL_PERMISSION_KEYS: string[] = SIDEBAR_MODULES.flatMap((mod) => [
+  mod.key,
+  ...(mod.submenus ? mod.submenus.map((s) => s.key) : []),
+]);
+
+export function createEmptyPermissions(): Record<string, boolean> {
+  const empty: Record<string, boolean> = {};
+  for (const key of ALL_PERMISSION_KEYS) {
+    empty[key] = false;
+  }
+  return empty;
+}
+
+/**
+ * Normalize a permissions object so every canonical module/submenu key
+ * is explicitly stored as boolean true or false (strict allow-list).
+ */
+export function normalizePermissions(
+  raw?: Record<string, unknown> | null,
+  options?: { allowUsersManagement?: boolean }
+): Record<string, boolean> {
+  const normalized = createEmptyPermissions();
+  if (!raw || typeof raw !== "object") {
+    return normalized;
+  }
+
+  for (const key of ALL_PERMISSION_KEYS) {
+    normalized[key] = raw[key] === true;
+  }
+
+  if (!options?.allowUsersManagement) {
+    normalized.settings_users = false;
+  }
+
+  // Keep parent & children consistent:
+  // If parent is explicitly false, submenus under it are disabled;
+  // if parent has submenus and all submenus are false, disable parent too.
+  for (const mod of SIDEBAR_MODULES) {
+    if (mod.submenus && mod.submenus.length > 0) {
+      if (!normalized[mod.key]) {
+        for (const sub of mod.submenus) {
+          normalized[sub.key] = false;
+        }
+      } else {
+        const anySubOn = mod.submenus.some((sub) => normalized[sub.key] === true);
+        if (!anySubOn) {
+          normalized[mod.key] = false;
+        }
+      }
+    }
+  }
+
+  return normalized;
+}
+
+export interface PermissionCheckUser {
+  email?: string | null;
+  role?: string | null;
+  permissions?: Record<string, boolean> | null;
+}
+
+/**
+ * Strict menu permission check:
+ * - Super Admin always has access.
+ * - All other roles (admin, manager, staff) ONLY get menus explicitly set to `true`.
+ */
+export function hasMenuPermission(
+  user: PermissionCheckUser | null | undefined,
+  key: string
+): boolean {
+  if (!user) return false;
+  if (isProtectedSuperAdmin(user)) return true;
+  if (key === "settings_users") return false;
+  if (!user.permissions || typeof user.permissions !== "object") return false;
+  return user.permissions[key] === true;
+}
+
+const ROUTE_PERMISSION_MAP: Array<{
+  prefix: string;
+  key: string;
+  parentKey?: string;
+  superAdminOnly?: boolean;
+}> = [
+  { prefix: "/users", key: "settings_users", parentKey: "settings", superAdminOnly: true },
+  { prefix: "/user-logs", key: "settings_logs", parentKey: "settings" },
+  { prefix: "/profile", key: "settings_profile", parentKey: "settings" },
+  { prefix: "/reports/income-expense", key: "reports_income_expense", parentKey: "reports" },
+  { prefix: "/reports/sales", key: "reports_sales", parentKey: "reports" },
+  { prefix: "/reports/daily-ledger", key: "reports_ledger", parentKey: "reports" },
+  { prefix: "/reports", key: "reports" },
+  { prefix: "/dashboard", key: "dashboard" },
+  { prefix: "/sales-portal", key: "sales-portal" },
+  { prefix: "/pos", key: "sales-portal" },
+  { prefix: "/purchases", key: "purchases" },
+  { prefix: "/purchase-returns", key: "purchases" },
+  { prefix: "/chicken", key: "poultry" },
+  { prefix: "/stock/chicken", key: "poultry" },
+  { prefix: "/stock/eggs", key: "stock_eggs" },
+  { prefix: "/fish", key: "fish" },
+  { prefix: "/stock/fish", key: "fish" },
+  { prefix: "/feed-egg-exchange", key: "feed_egg_exchange" },
+  { prefix: "/feed", key: "stock_feed" },
+  { prefix: "/stock/feed", key: "stock_feed" },
+  { prefix: "/suppliers", key: "suppliers" },
+  { prefix: "/customers", key: "customers" },
+  { prefix: "/invoices", key: "memo" },
+  { prefix: "/returns", key: "memo" },
+  { prefix: "/medications", key: "medications" },
+  { prefix: "/expenses", key: "expenses" },
+];
+
+export function hasRoutePermission(
+  user: PermissionCheckUser | null | undefined,
+  pathname: string | null | undefined
+): boolean {
+  if (!pathname) return true;
+  if (!user) return false;
+  if (isProtectedSuperAdmin(user)) return true;
+
+  const cleanPath = pathname.split("?")[0];
+  for (const rule of ROUTE_PERMISSION_MAP) {
+    if (cleanPath === rule.prefix || cleanPath.startsWith(rule.prefix + "/")) {
+      if (rule.superAdminOnly) return false;
+      if (rule.prefix === "/profile") {
+        // Profile is accessible if settings_profile is explicitly true
+        return user.permissions?.settings_profile === true;
+      }
+      if (rule.parentKey && !hasMenuPermission(user, rule.parentKey)) {
+        return false;
+      }
+      return hasMenuPermission(user, rule.key);
+    }
+  }
+
+  return true;
+}
+
+const ORDERED_LANDING_ROUTES: Array<{ href: string; key: string; parentKey?: string }> = [
+  { href: "/dashboard", key: "dashboard" },
+  { href: "/sales-portal", key: "sales-portal" },
+  { href: "/purchases", key: "purchases" },
+  { href: "/chicken", key: "poultry" },
+  { href: "/stock/eggs", key: "stock_eggs" },
+  { href: "/fish", key: "fish" },
+  { href: "/feed", key: "stock_feed" },
+  { href: "/feed-egg-exchange", key: "feed_egg_exchange" },
+  { href: "/suppliers", key: "suppliers" },
+  { href: "/customers", key: "customers" },
+  { href: "/invoices", key: "memo" },
+  { href: "/medications", key: "medications" },
+  { href: "/expenses", key: "expenses" },
+  { href: "/reports/income-expense", key: "reports_income_expense", parentKey: "reports" },
+  { href: "/reports/sales", key: "reports_sales", parentKey: "reports" },
+  { href: "/reports/daily-ledger", key: "reports_ledger", parentKey: "reports" },
+  { href: "/profile", key: "settings_profile" },
+  { href: "/user-logs", key: "settings_logs", parentKey: "settings" },
+];
+
+export function getFirstAllowedRoute(
+  user: PermissionCheckUser | null | undefined
+): string {
+  if (!user || isProtectedSuperAdmin(user)) return "/dashboard";
+  for (const item of ORDERED_LANDING_ROUTES) {
+    if (item.parentKey && !hasMenuPermission(user, item.parentKey)) continue;
+    if (hasMenuPermission(user, item.key)) return item.href;
+  }
+  return "/profile";
+}

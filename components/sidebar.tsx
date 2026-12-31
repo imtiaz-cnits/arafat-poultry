@@ -3,7 +3,11 @@
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { isDevUser } from "@/lib/roles";
+import {
+  isProtectedSuperAdmin,
+  hasMenuPermission,
+  getFirstAllowedRoute,
+} from "@/lib/roles";
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -159,26 +163,66 @@ export function Sidebar({
   const pathname = usePathname();
 
   // User Role & Permissions State (Identical initial state on SSR & hydration to prevent mismatch)
-  const [userRole, setUserRole] = useState<string>("admin");
+  const [userRole, setUserRole] = useState<string>("");
   const [userEmail, setUserEmail] = useState<string>("");
   const [userPermissions, setUserPermissions] = useState<Record<string, boolean> | null>(null);
 
   useEffect(() => {
+    let active = true;
+
     const loadUser = () => {
       try {
         const stored = localStorage.getItem("user");
         if (stored) {
           const u = JSON.parse(stored);
-          if (u.role) setUserRole(u.role);
-          if (u.email) setUserEmail(u.email);
-          if (u.permissions) setUserPermissions(u.permissions);
+          setUserRole(u.role || "");
+          setUserEmail(u.email || "");
+          setUserPermissions(
+            u.permissions && typeof u.permissions === "object" ? u.permissions : null
+          );
         }
-      } catch { }
+      } catch {}
     };
+
     loadUser();
+
+    // Always sync fresh role & permissions from server so live permission edits apply immediately
+    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+    fetch("/api/auth/me", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: "no-store",
+    })
+      .then((res) => res.json())
+      .then((json) => {
+        if (!active || json?.status !== "success" || !json.data) return;
+        const fresh = json.data;
+        setUserRole(fresh.role || "");
+        setUserEmail(fresh.email || "");
+        setUserPermissions(
+          fresh.permissions && typeof fresh.permissions === "object" ? fresh.permissions : null
+        );
+        try {
+          const cur = JSON.parse(localStorage.getItem("user") || "{}");
+          const merged = {
+            ...cur,
+            id: fresh.id ?? cur.id,
+            name: fresh.name ?? cur.name,
+            email: fresh.email ?? cur.email,
+            mobile: fresh.mobile ?? cur.mobile,
+            role: fresh.role ?? cur.role,
+            img_url: fresh.img_url ?? cur.img_url,
+            permissions: fresh.permissions ?? null,
+          };
+          localStorage.setItem("user", JSON.stringify(merged));
+          if (fresh.role) localStorage.setItem("role", fresh.role);
+        } catch {}
+      })
+      .catch(() => {});
+
     window.addEventListener("user-updated", loadUser);
     window.addEventListener("storage", loadUser);
     return () => {
+      active = false;
       window.removeEventListener("user-updated", loadUser);
       window.removeEventListener("storage", loadUser);
     };
@@ -220,9 +264,33 @@ export function Sidebar({
   const hoverTimerRef = useRef<NodeJS.Timeout | null>(null);
   const triggerRefs = useRef<{ [key: string]: HTMLElement | null }>({});
 
+  const currentUserObj = useMemo(
+    () => ({ email: userEmail, role: userRole, permissions: userPermissions }),
+    [userEmail, userRole, userPermissions]
+  );
+
+  const hasSubAccess = useCallback((childHref: string) => {
+    if (isProtectedSuperAdmin(currentUserObj)) return true;
+    if (childHref === "/users") {
+      return false;
+    }
+    const hrefMap: Record<string, string> = {
+      "/stock/eggs": "stock_eggs",
+      "/feed": "stock_feed",
+      "/reports/income-expense": "reports_income_expense",
+      "/reports/sales": "reports_sales",
+      "/reports/daily-ledger": "reports_ledger",
+      "/users": "settings_users",
+      "/profile": "settings_profile",
+      "/user-logs": "settings_logs",
+    };
+    const key = hrefMap[childHref];
+    if (!key) return false;
+    return hasMenuPermission(currentUserObj, key);
+  }, [currentUserObj]);
+
   const hasAccess = useCallback((item: NavItem) => {
-    if (userRole === "admin" || userRole === "super_admin") return true;
-    if (!userPermissions) return true;
+    if (isProtectedSuperAdmin(currentUserObj)) return true;
     const permKeyMap: Record<string, string> = {
       dashboard: "dashboard",
       "sales-portal": "sales-portal",
@@ -242,40 +310,27 @@ export function Sidebar({
       settings: "settings",
     };
     const key = permKeyMap[item.id] || item.id;
-    if (userPermissions[key] === false) return false;
-    return true;
-  }, [userRole, userPermissions]);
+    if (!hasMenuPermission(currentUserObj, key)) return false;
 
-  const hasSubAccess = (childHref: string) => {
-    const isDev = isDevUser(userEmail) || userEmail === "dev@arafatpoultry.com";
-    if (childHref === "/users") {
-      return isDev || userRole === "super_admin";
+    // For parent items with submenus (Reports / Settings), require at least one permitted submenu
+    if (item.children && item.children.length > 0) {
+      return item.children.some((child) => hasSubAccess(child.href));
     }
-    if (childHref === "/user-logs") {
-      if (isDev || userRole === "super_admin") return true;
-      if (userRole === "admin") {
-        return !userPermissions || userPermissions.settings_logs !== false;
-      }
-      return false;
-    }
-    if (userRole === "admin" || userRole === "super_admin") return true;
-    if (!userPermissions) return true;
-    const hrefMap: Record<string, string> = {
-      "/stock/eggs": "stock_eggs",
-      "/stock/fish": "stock_fish",
-      "/feed": "stock_feed",
-      "/stock/chicken": "stock_chicken",
-      "/reports/income-expense": "reports_income_expense",
-      "/reports/sales": "reports_sales",
-      "/reports/daily-ledger": "reports_ledger",
-      "/users": "settings_users",
-      "/profile": "settings_profile",
-      "/user-logs": "settings_logs",
-    };
-    const key = hrefMap[childHref];
-    if (key && userPermissions[key] === false) return false;
     return true;
-  };
+  }, [currentUserObj, hasSubAccess]);
+
+  const settingsItem = useMemo(
+    () => NAV_ITEMS.find((item) => item.id === "settings"),
+    []
+  );
+  const canAccessSettings = useMemo(
+    () => (settingsItem ? hasAccess(settingsItem) : false),
+    [settingsItem, hasAccess]
+  );
+  const homeHref = useMemo(
+    () => getFirstAllowedRoute(currentUserObj),
+    [currentUserObj]
+  );
 
   // Close flyouts on outside click or Escape
   useEffect(() => {
@@ -385,7 +440,7 @@ export function Sidebar({
         {/* Brand Header */}
         <div className="h-[60px] px-3 flex items-center justify-between gap-1 border-b border-white/10 shrink-0 overflow-hidden">
           <Link
-            href="/dashboard"
+            href={homeHref}
             className={`flex items-center gap-2 min-w-0 flex-1 overflow-hidden ${isCollapsed ? "justify-center w-full" : ""
               }`}
           >
@@ -591,36 +646,38 @@ export function Sidebar({
         {/* ============================================================ */}
         {/* SIDEBAR FOOTER: Settings Menu with Drilldown                 */}
         {/* ============================================================ */}
-        <div
-          data-flyout-container
-          className="p-2 border-t border-white/10 shrink-0"
-        >
+        {canAccessSettings && (
           <div
-            ref={(el) => {
-              triggerRefs.current["settings"] = el;
-            }}
-            onMouseEnter={() => handleTriggerHover("settings")}
-            onMouseLeave={() => handleTriggerLeave("settings")}
-            className="relative"
+            data-flyout-container
+            className="p-2 border-t border-white/10 shrink-0"
           >
-            <button
-              type="button"
-              onClick={() => handleTriggerClick("settings")}
-              className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl font-semibold transition-all text-xs cursor-pointer ${activeParentId === "settings" || pathname === "/users" || pathname === "/profile" || pathname === "/user-logs"
-                ? "bg-white/15 text-white font-bold border-l-[3px] border-white shadow-xs"
-                : "text-emerald-100 hover:bg-white/10 hover:text-white"
-                } ${isCollapsed ? "justify-center w-10 h-10 mx-auto px-0" : "w-full text-start"}`}
+            <div
+              ref={(el) => {
+                triggerRefs.current["settings"] = el;
+              }}
+              onMouseEnter={() => handleTriggerHover("settings")}
+              onMouseLeave={() => handleTriggerLeave("settings")}
+              className="relative"
             >
-              <Settings className={`shrink-0 ${isCollapsed ? "w-5 h-5" : "w-4 h-4 opacity-90"}`} />
-              {!isCollapsed && <span className="truncate">সেটিংস</span>}
-              {!isCollapsed && (
-                <span className="ml-auto w-5 h-5 rounded-md bg-white/10 flex items-center justify-center text-white/70">
-                  <ChevronRight className="w-3 h-3" />
-                </span>
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={() => handleTriggerClick("settings")}
+                className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl font-semibold transition-all text-xs cursor-pointer ${activeParentId === "settings" || pathname === "/users" || pathname === "/profile" || pathname === "/user-logs"
+                  ? "bg-white/15 text-white font-bold border-l-[3px] border-white shadow-xs"
+                  : "text-emerald-100 hover:bg-white/10 hover:text-white"
+                  } ${isCollapsed ? "justify-center w-10 h-10 mx-auto px-0" : "w-full text-start"}`}
+              >
+                <Settings className={`shrink-0 ${isCollapsed ? "w-5 h-5" : "w-4 h-4 opacity-90"}`} />
+                {!isCollapsed && <span className="truncate">সেটিংস</span>}
+                {!isCollapsed && (
+                  <span className="ml-auto w-5 h-5 rounded-md bg-white/10 flex items-center justify-center text-white/70">
+                    <ChevronRight className="w-3 h-3" />
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </aside>
 
       {/* ============================================================ */}

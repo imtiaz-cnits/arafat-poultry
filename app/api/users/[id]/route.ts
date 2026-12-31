@@ -1,11 +1,13 @@
 import { requireAuth, hashPassword } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import { recordActivity } from "@/lib/audit-service";
+import { saveUserPassword, deleteSavedPassword } from "@/lib/password-vault";
 import {
   isProtectedSuperAdmin,
   isSuperAdminRole,
   isDevUser,
   SUPER_ADMIN_EMAIL,
+  normalizePermissions,
 } from "@/lib/roles";
 import { NextRequest, NextResponse } from "next/server";
 
@@ -40,15 +42,29 @@ export async function PUT(
     const data: Record<string, unknown> = {};
     if (name) data.name = name.trim();
     if (mobile) data.mobile = mobile.trim();
-    if (password && password.trim() !== "") {
+    const hasNewPassword = typeof password === "string" && password.trim() !== "";
+    if (hasNewPassword) {
       data.password = await hashPassword(password);
     }
     if (img_url !== undefined) data.img_url = img_url || null;
+    const isDevAccount = existingUser.email === SUPER_ADMIN_EMAIL || isProtectedSuperAdmin(existingUser);
     if (permissions !== undefined) {
-      data.permissions = typeof permissions === "object" ? JSON.stringify(permissions) : permissions;
+      let rawPerms: Record<string, unknown> | null = null;
+      if (permissions && typeof permissions === "object" && !Array.isArray(permissions)) {
+        rawPerms = permissions as Record<string, unknown>;
+      } else if (typeof permissions === "string") {
+        try {
+          const parsed = JSON.parse(permissions);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            rawPerms = parsed as Record<string, unknown>;
+          }
+        } catch {}
+      }
+      data.permissions = JSON.stringify(
+        normalizePermissions(rawPerms, { allowUsersManagement: isDevAccount })
+      );
     }
 
-    const isDevAccount = existingUser.email === SUPER_ADMIN_EMAIL;
     if (isDevAccount) {
       // Keep developer super admin account email and role locked
       data.role = "super_admin";
@@ -75,6 +91,10 @@ export async function PUT(
         created_at: true,
       },
     });
+
+    if (hasNewPassword) {
+      await saveUserPassword(targetUserId, password);
+    }
 
     await recordActivity({
       req,
@@ -156,6 +176,7 @@ export async function DELETE(
     await prisma.users.delete({
       where: { id: targetUserId },
     });
+    await deleteSavedPassword(targetUserId);
 
     await recordActivity({
       req,

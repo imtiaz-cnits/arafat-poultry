@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireAuth, hashPassword } from "@/lib/auth";
-import { isSuperAdminRole, isDevUser, isValidSystemRole, DEV_EMAILS } from "@/lib/roles";
+import { isSuperAdminRole, isDevUser, isValidSystemRole, DEV_EMAILS, normalizePermissions } from "@/lib/roles";
 import { recordActivity } from "@/lib/audit-service";
+import { getSavedPasswordsMap, saveUserPassword } from "@/lib/password-vault";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +33,10 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    const serializedUsers = users.filter((u) => !isDevUser(u.email)).map((u) => {
+    const visibleUsers = users.filter((u) => !isDevUser(u.email));
+    const savedPasswords = await getSavedPasswordsMap(visibleUsers.map((u) => u.id));
+
+    const serializedUsers = visibleUsers.map((u) => {
       let parsedPermissions: Record<string, boolean> | null = null;
       if (u.permissions) {
         try {
@@ -45,6 +49,7 @@ export async function GET(req: NextRequest) {
         ...u,
         id: Number(u.id),
         permissions: parsedPermissions,
+        saved_password: savedPasswords.get(Number(u.id)) ?? null,
       };
     });
 
@@ -107,6 +112,12 @@ export async function POST(req: NextRequest) {
     }
 
     const hashedPassword = await hashPassword(password);
+    const cleanPermissions =
+      permissions && typeof permissions === "object" && !Array.isArray(permissions)
+        ? normalizePermissions(permissions as Record<string, unknown>, {
+            allowUsersManagement: false,
+          })
+        : normalizePermissions(null, { allowUsersManagement: false });
 
     const newUser = await prisma.users.create({
       data: {
@@ -114,13 +125,15 @@ export async function POST(req: NextRequest) {
         email: email || null,
         mobile,
         password: hashedPassword,
-        role,
+        role: normalizedRole,
         status: status || "approved",
         img_url: img_url || null,
         otp: "000000",
-        permissions: permissions ? JSON.stringify(permissions) : null,
+        permissions: JSON.stringify(cleanPermissions),
       },
     });
+
+    await saveUserPassword(newUser.id, password);
 
     await recordActivity({
       req,

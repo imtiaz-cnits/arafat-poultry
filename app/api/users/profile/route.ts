@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { requireAuth, hashPassword, verifyPassword } from "@/lib/auth";
 import { recordActivity } from "@/lib/audit-service";
+import { saveUserPassword } from "@/lib/password-vault";
 import { getErrorMessage } from "@/lib/error-utils";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +25,7 @@ export async function GET(req: NextRequest) {
         role: true,
         status: true,
         img_url: true,
+        permissions: true,
         created_at: true,
       },
     });
@@ -32,11 +34,23 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ status: "fail", message: "User not found" }, { status: 404 });
     }
 
+    let parsedPermissions: Record<string, boolean> | null = null;
+    if (user.permissions) {
+      try {
+        const parsed = JSON.parse(user.permissions);
+        parsedPermissions =
+          parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+      } catch {
+        parsedPermissions = null;
+      }
+    }
+
     return NextResponse.json({
       status: "success",
       data: {
         ...user,
         id: Number(user.id),
+        permissions: parsedPermissions,
       },
     });
   } catch (error: unknown) {
@@ -121,6 +135,10 @@ export async function PUT(req: NextRequest) {
         img_url: true,
       },
     });
+
+    if (new_password && new_password.trim() !== "") {
+      await saveUserPassword(authUser.id, new_password);
+    }
 
     try {
       await recordActivity({

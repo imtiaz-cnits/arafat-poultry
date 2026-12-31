@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { getErrorMessage } from "@/lib/error-utils";
+import { getFirstAllowedRoute } from "@/lib/roles";
 import Image from "next/image";
 import {
   Lock,
@@ -46,15 +47,20 @@ export default function LoginPage() {
       }
 
       setSuccess(true);
-      // Store token in localStorage for client-side API requests that use Bearer header
+      const userWithPermissions = {
+        ...data.user,
+        permissions: data.permissions ?? data.user?.permissions ?? null,
+      };
+      // Store token and full user (including permissions) in localStorage
       if (data.token) {
         localStorage.setItem("token", data.token);
-        localStorage.setItem("user", JSON.stringify(data.user));
+        localStorage.setItem("user", JSON.stringify(userWithPermissions));
         localStorage.setItem("role", data.role);
       }
 
+      const targetRoute = getFirstAllowedRoute(userWithPermissions);
       setTimeout(() => {
-        window.location.replace("/dashboard");
+        window.location.replace(targetRoute);
       }, 400);
     } catch (err: unknown) {
       setError(getErrorMessage(err, "একটি অপ্রত্যাশিত সমস্যা ঘটেছে।"));

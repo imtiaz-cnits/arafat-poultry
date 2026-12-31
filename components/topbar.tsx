@@ -17,6 +17,7 @@ import {
   Calendar,
 } from "lucide-react";
 import { getInitialTheme, applyTheme } from "@/lib/theme";
+import { hasMenuPermission } from "@/lib/roles";
 import { NotificationDropdown } from "@/components/notification-dropdown";
 
 interface TopbarProps {
@@ -28,7 +29,9 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [userDropdown, setUserDropdown] = useState(false);
   const [userName, setUserName] = useState("Admin");
-  const [userRole, setUserRole] = useState("admin");
+  const [userRole, setUserRole] = useState("");
+  const [userEmail, setUserEmail] = useState("");
+  const [userPermissions, setUserPermissions] = useState<Record<string, boolean> | null>(null);
   const [userAvatar, setUserAvatar] = useState<string | null>(null);
 
   // Live Date and Time State across all pages
@@ -50,7 +53,11 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
         if (storedUser) {
           const parsed = JSON.parse(storedUser);
           if (parsed.name) setUserName(parsed.name);
-          if (parsed.role) setUserRole(parsed.role);
+          setUserRole(parsed.role || "");
+          setUserEmail(parsed.email || "");
+          setUserPermissions(
+            parsed.permissions && typeof parsed.permissions === "object" ? parsed.permissions : null
+          );
           if (parsed.img_url) {
             setUserAvatar(parsed.img_url);
           } else {
@@ -108,7 +115,13 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
       .then((data) => {
         if (data?.status === "success" && data.data) {
           if (data.data.name) setUserName(data.data.name);
-          if (data.data.role) setUserRole(data.data.role);
+          setUserRole(data.data.role || "");
+          setUserEmail(data.data.email || "");
+          setUserPermissions(
+            data.data.permissions && typeof data.data.permissions === "object"
+              ? data.data.permissions
+              : null
+          );
           if (data.data.img_url) {
             setUserAvatar(data.data.img_url);
           } else {
@@ -117,6 +130,7 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
           try {
             const cur = JSON.parse(localStorage.getItem("user") || "{}");
             localStorage.setItem("user", JSON.stringify({ ...cur, ...data.data }));
+            window.dispatchEvent(new Event("user-updated"));
           } catch {}
         }
       })
@@ -206,7 +220,11 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
         </div>
 
         {/* Quick Launch Sales Portal Button (Theme Green #166534) */}
-        {!isSalesPortal && (
+        {!isSalesPortal &&
+          hasMenuPermission(
+            { email: userEmail, role: userRole, permissions: userPermissions },
+            "sales-portal"
+          ) && (
           <Link
             href="/sales-portal"
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white text-xs font-bold shadow-xs hover:shadow-sm transition-all"
@@ -294,13 +312,18 @@ export function Topbar({ onToggleSidebar }: TopbarProps) {
                 </div>
               </div>
 
-              <Link
-                href="/profile"
-                className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-slate-800 hover:text-emerald-700 transition-colors"
-              >
-                <UserIcon className="w-3.5 h-3.5" />
-                <span>আমার প্রোফাইল</span>
-              </Link>
+              {hasMenuPermission(
+                { email: userEmail, role: userRole, permissions: userPermissions },
+                "settings_profile"
+              ) && (
+                <Link
+                  href="/profile"
+                  className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-slate-800 hover:text-emerald-700 transition-colors"
+                >
+                  <UserIcon className="w-3.5 h-3.5" />
+                  <span>আমার প্রোফাইল</span>
+                </Link>
+              )}
 
               <button
                 onClick={handleLogout}

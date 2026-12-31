@@ -2,9 +2,16 @@
 
 import { useState, useEffect } from "react";
 import { usePathname } from "next/navigation";
+import Link from "next/link";
+import { Shield } from "lucide-react";
 import { Sidebar } from "@/components/sidebar";
 import { Topbar } from "@/components/topbar";
 import { Footer } from "@/components/footer";
+import {
+  hasRoutePermission,
+  getFirstAllowedRoute,
+  type PermissionCheckUser,
+} from "@/lib/roles";
 
 export default function DashboardLayout({
   children,
@@ -13,9 +20,30 @@ export default function DashboardLayout({
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const [permUser, setPermUser] = useState<PermissionCheckUser | null>(null);
+  const [permChecked, setPermChecked] = useState(false);
 
   useEffect(() => {
     let active = true;
+
+    const syncLocalUser = () => {
+      try {
+        const stored = localStorage.getItem("user");
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          setPermUser({
+            email: parsed.email || null,
+            role: parsed.role || null,
+            permissions:
+              parsed.permissions && typeof parsed.permissions === "object"
+                ? parsed.permissions
+                : null,
+          });
+          setPermChecked(true);
+        }
+      } catch {}
+    };
+
     void Promise.resolve().then(() => {
       if (!active) return;
       try {
@@ -26,9 +54,40 @@ export default function DashboardLayout({
       } catch {
         // ignore
       }
+      syncLocalUser();
     });
+
+    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+    fetch("/api/auth/me", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: "no-store",
+    })
+      .then((res) => res.json())
+      .then((json) => {
+        if (!active) return;
+        if (json?.status === "success" && json.data) {
+          setPermUser({
+            email: json.data.email || null,
+            role: json.data.role || null,
+            permissions:
+              json.data.permissions && typeof json.data.permissions === "object"
+                ? json.data.permissions
+                : null,
+          });
+        }
+        setPermChecked(true);
+      })
+      .catch(() => {
+        if (active) setPermChecked(true);
+      });
+
+    window.addEventListener("user-updated", syncLocalUser);
+    window.addEventListener("storage", syncLocalUser);
+
     return () => {
       active = false;
+      window.removeEventListener("user-updated", syncLocalUser);
+      window.removeEventListener("storage", syncLocalUser);
     };
   }, []);
 
@@ -54,6 +113,9 @@ export default function DashboardLayout({
     pathname?.startsWith("/sales-portal/") ||
     pathname === "/pos" ||
     pathname?.startsWith("/pos/");
+
+  const routeAllowed = !permChecked || !permUser || hasRoutePermission(permUser, pathname);
+  const fallbackRoute = getFirstAllowedRoute(permUser);
 
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-[#0b0f19] transition-colors">
@@ -92,7 +154,27 @@ export default function DashboardLayout({
               : "p-2.5 sm:p-4 md:p-6"
           }`}
         >
-          {children}
+          {routeAllowed ? (
+            children
+          ) : (
+            <div className="min-h-[60vh] flex flex-col items-center justify-center p-6 text-center">
+              <div className="w-16 h-16 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center mb-4 border border-rose-200 dark:border-rose-900 shadow-sm">
+                <Shield className="w-8 h-8" />
+              </div>
+              <h2 className="text-lg font-bold text-slate-800 dark:text-white mb-2">
+                অননুমোদিত প্রবেশাধিকার (Access Restricted)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mb-6 leading-relaxed">
+                এই মেনু বা পাতায় প্রবেশ করার অনুমতি আপনার অ্যাকাউন্টে দেওয়া হয়নি। অনুগ্রহ করে সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।
+              </p>
+              <Link
+                href={fallbackRoute}
+                className="h-[42px] px-6 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white font-bold text-xs flex items-center gap-2 transition-colors shadow-xs"
+              >
+                <span>অনুমোদিত পাতায় ফিরে যান</span>
+              </Link>
+            </div>
+          )}
         </main>
 
         {/* Global Footer */}

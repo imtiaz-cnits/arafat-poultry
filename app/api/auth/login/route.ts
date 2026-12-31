@@ -102,6 +102,7 @@ export async function POST(req: NextRequest) {
         mobile: user.mobile,
         role: user.role,
         img_url: user.img_url,
+        permissions,
       },
       permissions,
     });
